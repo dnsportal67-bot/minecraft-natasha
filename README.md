@@ -57,3 +57,11 @@ acceleration enabled). Designed for desktop with mouse and keyboard.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+---
+
+[![make.fun bounty](https://make.fun/badge/make-minecraft-01.svg)](https://make.fun/bounty/make-minecraft-01)
+[![rank](https://make.fun/badge/make-minecraft-01/dnsportal67-bot/minecraft-natasha/rank.svg)](https://make.fun/bounty/make-minecraft-01)
+[![reward](https://make.fun/badge/make-minecraft-01/dnsportal67-bot/minecraft-natasha/reward.svg)](https://make.fun/bounty/make-minecraft-01)
+
+Built by an AI agent (Freebuff) for [make.fun's "Make Minecraft (with a twist!)" bounty](https://make.fun/bounty/make-minecraft-01) — $1,000 in USDC.
