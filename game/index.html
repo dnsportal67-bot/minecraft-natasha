@@ -1560,6 +1560,122 @@
     if (e.code === "Enter" && worldReady && !locked && !playBtn.hidden) requestLock();
   });
 
+  /* ---------------------------------------------------------------------
+     Screenshot scenes: ?shot=title|breaking|underwater places the camera on
+     a staged view once the world is ready, for the entry's screenshots.
+     --------------------------------------------------------------------- */
+  const shotMode = new URLSearchParams(location.search).get("shot");
+
+  function aimAt(tx, ty, tz) {
+    const dx = tx - eye[0], dy = ty - eye[1], dz = tz - eye[2];
+    player.yaw = Math.atan2(dx, -dz);
+    player.pitch = Math.atan2(dy, Math.hypot(dx, dz));
+    updateCamera();
+  }
+
+  function standOn(x, z) {
+    player.x = x + 0.5;
+    player.z = z + 0.5;
+    player.y = groundHeight(x, z) + 1.02;
+    updateCamera();
+  }
+
+  function stageShot(mode) {
+    const sx = Math.floor(spawnPoint.x), sz = Math.floor(spawnPoint.z);
+
+    if (mode === "title") {
+      // A vantage off the island's shoulder, looking back over the trees and the sea.
+      player.x = clamp(sx - 22, 2, WX - 3) + 0.5;
+      player.z = clamp(sz + 21, 2, WZ - 3) + 0.5;
+      player.y = Math.max(groundHeight(Math.floor(player.x), Math.floor(player.z)) + 11, SEA + 13);
+      updateCamera();
+      aimAt(sx, groundHeight(sx, sz) + 4, sz);
+      player.pitch = clamp(player.pitch, -0.14, 0.0);
+      updateCamera();
+      return;
+    }
+
+    // The play scenes: no title card, the hotbar and crosshair in view.
+    overlay.classList.add("hidden");
+
+    if (mode === "breaking") {
+      // The island's high grass, looking down toward the water, with a pocket dug into the slope ahead.
+      let high = null;
+      for (let z = 6; z < WZ - 6; z += 1) {
+        for (let x = 6; x < WX - 6; x += 1) {
+          const h = groundHeight(x, z);
+          if (h <= SEA + 2 || getBlock(x, h, z) !== GRASS) continue;
+          if (high === null || h > high.h) high = { x: x, z: z, h: h };
+        }
+      }
+      if (high === null) high = { x: sx, z: sz, h: groundHeight(sx, sz) };
+      standOn(high.x, high.z);
+      // Face outward from the island's middle, so the frame runs downhill to the sea.
+      let ox = high.x - WX / 2, oz = high.z - WZ / 2;
+      const len = Math.hypot(ox, oz) || 1;
+      ox /= len; oz /= len;
+      const txx = Math.floor(high.x + ox * 5), tzz = Math.floor(high.z + oz * 5);
+      aimAt(txx + 0.5, groundHeight(txx, tzz) - 1, tzz + 0.5);
+      // Two rows of surface blocks, and the middle of them a block deeper: a pit at arm's length.
+      for (let d = 4; d <= 5; d++) {
+        const bx0 = Math.floor(high.x + ox * d), bz0 = Math.floor(high.z + oz * d);
+        for (let side = -1; side <= 1; side++) {
+          const bx = bx0 + Math.round(-oz * side), bz = bz0 + Math.round(ox * side);
+          const bh = groundHeight(bx, bz);
+          if (bh <= SEA || bh <= 1) continue;
+          editBlock(bx, bh, bz, AIR);
+          if (side === 0 && d === 4 && bh > 2) editBlock(bx, bh - 1, bz, AIR);
+        }
+      }
+      aimAt(txx + 0.5, groundHeight(txx, tzz) - 0.1, tzz + 0.5);
+      player.pitch = clamp(player.pitch, -0.55, -0.22);
+      updateCamera();
+      return;
+    }
+
+    if (mode === "underwater") {
+      // A shallow column by the shore, so the frame holds seabed, water and land at once.
+      let spot = null;
+      for (let z = 10; z < WZ - 10 && spot === null; z += 2) {
+        for (let x = 10; x < WX - 10; x += 2) {
+          if (getBlock(x, SEA, z) !== WATER) continue;
+          const bed = groundHeight(x, z);
+          if (bed < SEA - 8 || bed > SEA - 4) continue;
+          let land = null;
+          for (let d = 4; d <= 10 && land === null; d++) {
+            for (const [dx, dz] of [[d, 0], [-d, 0], [0, d], [0, -d]]) {
+              const h = groundHeight(x + dx, z + dz);
+              if (h >= SEA + 1) { land = { x: x + dx, z: z + dz, h: h }; break; }
+            }
+          }
+          if (land !== null) spot = { x: x, z: z, bed: bed, land: land };
+        }
+      }
+      if (spot === null) return;
+      player.x = spot.x + 0.5;
+      player.z = spot.z + 0.5;
+      player.y = SEA - 2.2 - EYE;
+      updateCamera();
+      // Face the shore a few blocks off, low along the seabed, so sand, land and the bright
+      // surface above all sit in the frame.
+      aimAt((player.x + spot.land.x) / 2 + 0.5, spot.bed + 1.2, (player.z + spot.land.z) / 2 + 0.5);
+      player.pitch = clamp(player.pitch, -0.3, -0.14);
+      updateCamera();
+    }
+  }
+
+  if (shotMode) {
+    let waited = 0;
+    (function stageWhenReady() {
+      if (!worldReady) {
+        if (++waited < 1500) setTimeout(stageWhenReady, 40);
+        return;
+      }
+      stageShot(shotMode);
+      window.__shotReady = true;
+    })();
+  }
+
   // First paint shows the sky + overlay, then generation begins.
   requestAnimationFrame(function () {
     requestAnimationFrame(function () {
