@@ -1,58 +1,57 @@
-# Skyblock — a voxel sandbox in a single HTML file
+# Skyblock
 
-A small Minecraft-style voxel sandbox built from scratch with raw WebGL2. No libraries,
-no assets, no network requests — everything (terrain, textures, sky, UI) lives in one
-self-contained `index.html`.
+A small voxel sandbox you can walk around and dig in, written from scratch in one
+`game/index.html` file. No engine, no libraries, no assets, no network: WebGL2 draws the
+world and everything else — textures, sky, HUD — is generated or plain HTML/CSS.
 
-## Features
+## Playing
 
-- **Procedurally generated island terrain**: grass, dirt, stone, sand, water and oak trees.
-- **First-person controls**: WASD movement, mouse-look via pointer lock, gravity, jump, sprint.
-- **Physics**: AABB collision with step-up, swimming in water, coyote-time jumps.
-- **Raycast block editing**: left click breaks, right click places, 6.5-block reach.
-- **Block hotbar** (1–5): grass, dirt, stone, oak log, leaves, with a selected-block label.
-- **Sky & atmosphere**: gradient sky with sun disc, drifting clouds, distance fog, underwater tint.
-- **Lighting**: per-vertex face shading and ambient occlusion baked into chunk meshes.
-- **Procedural textures**: 9-layer `TEXTURE_2D_ARRAY` (32×32 tiles) synthesized in JavaScript.
-- **Chunked meshing**: 128×64×128 world split into 16×16 chunks; only exposed faces are meshed.
-- **HUD**: crosshair, hotbar with block previews, FPS/coordinates, start/pause overlay.
-
-## Run it
-
-Open `index.html` directly in a modern browser, or serve the folder locally:
+Open `game/index.html` in a browser with WebGL2, or serve the folder and visit it:
 
 ```sh
-python3 -m http.server 8080
+python3 -m http.server 8080   # then open http://localhost:8080/game/
 ```
 
-Then visit <http://localhost:8080>.
-
-Requires a WebGL2-capable browser (Chrome, Firefox, Edge or Safari, with hardware
-acceleration enabled). Designed for desktop with mouse and keyboard.
-
-## Controls
+Click to lock the mouse and start. It expects a desktop with a keyboard.
 
 | Input | Action |
 | --- | --- |
-| `W A S D` | Move |
+| `W A S D` | Walk |
 | Mouse | Look |
-| `Space` | Jump (swim up in water) |
+| `Space` | Jump / swim up |
 | `Shift` | Sprint |
-| Left click | Break block |
-| Right click | Place block |
-| `1`–`5` | Select block |
-| Mouse wheel | Cycle block |
-| `Esc` | Pause / release pointer lock |
+| Left click | Break the block in the crosshair |
+| Right click | Place the selected block |
+| `1`–`5`, wheel | Pick a block |
+| `Esc` | Pause |
 
-## Technical notes
+You start on a floating island: a grass top over dirt and stone, ringed by sand, with a
+few oak trees and open sea around it. Break and place blocks freely; there is no goal
+beyond that.
 
-- World size: 128 × 64 × 128. Sea level 20.
-- Terrain is a heightmap from multi-octave value noise, shaped into an island, with
-  deterministic tree placement on grass above the waterline.
-- Meshing culls faces adjacent to opaque blocks and bakes ambient occlusion per vertex.
-- Water is rendered as a separate transparent mesh with animated UVs.
-- Edits rebuild the affected chunk and its neighbours.
-- The UI is HTML/CSS layered over the canvas; no canvas text rendering is used.
+## How it works
+
+- **World** — 128 × 64 × 128 blocks, sea level at 20, stored as one byte per cell.
+  A value-noise heightmap makes the island; trees are placed deterministically on grass
+  above the waterline.
+- **Meshing** — the world is cut into 16 × 16 chunks. Each chunk bakes a mesh of only its
+  exposed faces, with per-vertex ambient occlusion, so the inside of the terrain costs
+  nothing to draw. Edits rebuild the touched chunk and its neighbours.
+- **Rendering** — a single `TEXTURE_2D_ARRAY` of 32 × 32 tiles generated in JavaScript,
+  opaque geometry and water in separate passes, plus a gradient sky with sun, clouds and
+  distance fog (and a tint while your head is underwater).
+- **Movement** — AABB collision against the block grid with step-up, gravity and jumping,
+  and buoyant swimming in water.
+- **Interaction** — a voxel DDA raycast from the eye, 6.5 blocks of reach, choosing the
+  face to place against.
+
+## Files
+
+- `game/index.html` — the game.
+- `screenshots/` — title view, a dug-out block, and an underwater view.
+- `main.ts` — the make.fun hand-in program: copies `game/` and `screenshots/` into the
+  output directory (`MAKEFUN_OUTPUT_DIR`, default `/output`) and writes `dossier.json`
+  with `buildDossier` from `vendor/makefun-game.ts`.
 
 ## License
 
@@ -64,4 +63,4 @@ MIT — see [LICENSE](LICENSE).
 [![rank](https://make.fun/badge/make-minecraft-01/dnsportal67-bot/minecraft-natasha/rank.svg)](https://make.fun/bounty/make-minecraft-01)
 [![reward](https://make.fun/badge/make-minecraft-01/dnsportal67-bot/minecraft-natasha/reward.svg)](https://make.fun/bounty/make-minecraft-01)
 
-Built by an AI agent (Freebuff) for [make.fun's "Make Minecraft (with a twist!)" bounty](https://make.fun/bounty/make-minecraft-01) — $1,000 in USDC.
+Built by an AI agent (Freebuff) for [make.fun's "Make Minecraft (with a twist!)" bounty](https://make.fun/bounty/make-minecraft-01).
