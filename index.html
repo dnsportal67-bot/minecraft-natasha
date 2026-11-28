@@ -1,0 +1,1572 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Skyblock — a WebGL2 voxel sandbox</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d1a26'/%3E%3Cpath d='M6 20l10-5 10 5-10 5z' fill='%238fd455'/%3E%3Cpath d='M6 20v4l10 5v-4z' fill='%236b4a2b'/%3E%3Cpath d='M26 20v4l-10 5v-4z' fill='%23805a36'/%3E%3C/svg%3E">
+<style>
+  :root{
+    --ink:#eef6f8;
+    --muted:#a7bdca;
+    --accent:#b8f36d;
+    --accent-deep:#7dd63b;
+    --glass:rgba(7,16,25,.62);
+    --line:rgba(255,255,255,.09);
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;overflow:hidden;background:#0a1420;color:var(--ink);
+    font-family:ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;}
+  #gl{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:crosshair;outline:none}
+
+  /* ---------- overlays ---------- */
+  #vignette{position:fixed;inset:0;pointer-events:none;z-index:2;
+    background:radial-gradient(ellipse at 50% 46%,transparent 52%,rgba(3,9,16,.38) 100%)}
+  #underwater{position:fixed;inset:0;pointer-events:none;z-index:3;opacity:0;
+    transition:opacity .25s ease;
+    background:linear-gradient(180deg,rgba(30,105,160,.38),rgba(6,38,70,.52))}
+  #underwater.on{opacity:1}
+
+  /* ---------- hud ---------- */
+  #hud{position:fixed;inset:0;z-index:4;pointer-events:none}
+  .hud-top{position:absolute;inset:18px 20px auto 20px;display:flex;align-items:flex-start;
+    justify-content:space-between;gap:16px}
+  .brand{display:flex;align-items:center;gap:11px;filter:drop-shadow(0 2px 8px rgba(0,0,0,.45))}
+  .mark{width:34px;height:34px;border-radius:9px;position:relative;flex:none;
+    background:linear-gradient(145deg,#a9ec63,#5fb32f);
+    box-shadow:inset 0 -7px 0 rgba(78,48,21,.55),0 4px 14px rgba(0,0,0,.35);
+    border:1px solid rgba(255,255,255,.25)}
+  .mark:after{content:"";position:absolute;inset:5px 5px auto 5px;height:3px;border-radius:2px;
+    background:rgba(255,255,255,.28)}
+  .brand-title{font-size:15px;font-weight:800;letter-spacing:.24em}
+  .brand-sub{font-size:10px;letter-spacing:.16em;text-transform:uppercase;color:var(--muted);margin-top:3px}
+  .stats{display:flex;flex-direction:column;align-items:flex-end;gap:5px;
+    font:600 11px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--muted);
+    text-shadow:0 1px 6px rgba(0,0,0,.5)}
+  .stats span{padding:4px 9px;border-radius:999px;background:rgba(5,13,21,.4);
+    border:1px solid var(--line);backdrop-filter:blur(6px)}
+  #fps{color:var(--accent)}
+
+  .hint{position:absolute;left:50%;top:20px;transform:translateX(-50%);
+    font:500 10.5px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    letter-spacing:.1em;text-transform:uppercase;color:#d7e6ee;
+    background:rgba(5,13,21,.42);border:1px solid var(--line);border-radius:999px;
+    padding:8px 15px;backdrop-filter:blur(7px);white-space:nowrap;
+    box-shadow:0 6px 20px rgba(0,0,0,.18)}
+
+  .crosshair{position:absolute;left:50%;top:50%;width:22px;height:22px;transform:translate(-50%,-50%);
+    mix-blend-mode:difference;opacity:.95}
+  .crosshair i{position:absolute;background:#fff;border-radius:1px}
+  .crosshair i:first-child{left:50%;top:0;width:2px;height:100%;transform:translateX(-50%)}
+  .crosshair i:last-child{top:50%;left:0;height:2px;width:100%;transform:translateY(-50%)}
+  .crosshair:after{content:"";position:absolute;left:50%;top:50%;width:4px;height:4px;
+    transform:translate(-50%,-50%);border-radius:50%;background:#fff}
+
+  .hotbar-wrap{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);
+    display:flex;flex-direction:column;align-items:center;gap:9px}
+  .selected-name{font:600 10.5px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    letter-spacing:.14em;text-transform:uppercase;color:#dfeef5;text-shadow:0 2px 8px rgba(0,0,0,.6);
+    padding:6px 11px;border-radius:7px;background:rgba(5,13,21,.38);
+    border:1px solid var(--line);backdrop-filter:blur(6px)}
+  .hotbar{display:flex;gap:7px;padding:8px;border-radius:14px;
+    background:rgba(5,13,21,.46);border:1px solid var(--line);
+    backdrop-filter:blur(10px);box-shadow:0 12px 34px rgba(0,0,0,.28)}
+  .slot{position:relative;width:58px;height:62px;border-radius:9px;display:flex;
+    flex-direction:column;align-items:center;justify-content:center;gap:2px;
+    background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.08);
+    transition:transform .12s ease,background .12s ease,border-color .12s ease,box-shadow .12s ease}
+  .slot canvas{width:34px;height:34px;image-rendering:pixelated;border-radius:3px;
+    filter:drop-shadow(0 2px 3px rgba(0,0,0,.4))}
+  .slot .key{position:absolute;top:4px;left:5px;font:700 8.5px/1 ui-monospace,Menlo,monospace;
+    color:#b6c9d4;opacity:.85}
+  .slot .slot-name{font:600 7.5px/1 ui-monospace,Menlo,monospace;letter-spacing:.07em;
+    text-transform:uppercase;color:#9fb4c0}
+  .slot.sel{background:rgba(184,243,109,.14);border-color:rgba(184,243,109,.85);
+    transform:translateY(-7px);box-shadow:0 8px 20px rgba(120,210,60,.16),inset 0 0 0 1px rgba(184,243,109,.25)}
+  .slot.sel .key{color:var(--accent)}
+  .slot.sel .slot-name{color:#e7f8cf}
+  .foot{font:500 9px/1 ui-monospace,Menlo,monospace;letter-spacing:.09em;text-transform:uppercase;
+    color:#9db1bd;text-shadow:0 1px 5px rgba(0,0,0,.6);opacity:.85}
+
+  /* ---------- start / pause ---------- */
+  #overlay{position:fixed;inset:0;z-index:10;display:flex;align-items:center;justify-content:center;
+    padding:24px;background:radial-gradient(ellipse at 50% 40%,rgba(10,26,38,.38),rgba(4,10,17,.78));
+    backdrop-filter:blur(7px);transition:opacity .22s ease}
+  #overlay.hidden{opacity:0;pointer-events:none}
+  .panel{width:min(650px,100%);padding:44px 46px 38px;border-radius:22px;position:relative;
+    background:linear-gradient(160deg,rgba(21,38,51,.86),rgba(8,17,26,.9));
+    border:1px solid rgba(255,255,255,.1);
+    box-shadow:0 40px 90px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.07)}
+  .eyebrow{font:700 9.5px/1 ui-monospace,Menlo,monospace;letter-spacing:.34em;text-transform:uppercase;
+    color:#8fb3c6;margin-bottom:16px;display:flex;align-items:center;gap:10px}
+  .eyebrow:before{content:"";width:22px;height:1px;background:var(--accent);opacity:.8}
+  h1{margin:0;font-size:clamp(48px,8vw,72px);line-height:.9;font-weight:900;letter-spacing:-.035em;
+    background:linear-gradient(180deg,#ffffff 20%,#c9e6ef 100%);-webkit-background-clip:text;
+    background-clip:text;color:transparent;filter:drop-shadow(0 8px 30px rgba(120,200,240,.12))}
+  h1 span{background:linear-gradient(180deg,#d7ff9c,#7fd53d);-webkit-background-clip:text;
+    background-clip:text;color:transparent}
+  .lede{max-width:47ch;margin:18px 0 26px;color:#bed2dc;font-size:14px;line-height:1.6}
+  #play{padding:15px 30px;border:0;border-radius:11px;cursor:pointer;
+    font:800 12px/1 ui-monospace,Menlo,monospace;letter-spacing:.16em;text-transform:uppercase;
+    color:#10230a;background:linear-gradient(180deg,#c8fa82,#8fdd45);
+    box-shadow:0 12px 30px rgba(120,210,60,.22),inset 0 1px 0 rgba(255,255,255,.55);
+    transition:transform .12s ease,box-shadow .12s ease,filter .12s ease}
+  #play:hover{transform:translateY(-2px);filter:brightness(1.05);
+    box-shadow:0 16px 36px rgba(120,210,60,.3),inset 0 1px 0 rgba(255,255,255,.6)}
+  #play:active{transform:translateY(0)}
+  #play[hidden]{display:none}
+  .loading{margin:0 0 20px}
+  .loading[hidden]{display:none}
+  .bar{height:5px;border-radius:99px;background:rgba(255,255,255,.09);overflow:hidden}
+  #loadbar{height:100%;width:0%;border-radius:99px;transition:width .18s ease;
+    background:linear-gradient(90deg,#7fd53d,#c8fa82);box-shadow:0 0 14px rgba(160,240,90,.45)}
+  .loadtext{margin-top:9px;font:600 10px/1.4 ui-monospace,Menlo,monospace;letter-spacing:.08em;
+    text-transform:uppercase;color:#93abb8}
+  .keys{margin-top:30px;padding-top:22px;border-top:1px solid rgba(255,255,255,.08);
+    display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 16px}
+  .keys div{display:flex;align-items:center;gap:9px;min-width:0}
+  kbd{font:700 9.5px/1 ui-monospace,Menlo,monospace;letter-spacing:.05em;color:#dcecf3;
+    background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);
+    border-bottom-color:rgba(255,255,255,.22);border-radius:5px;padding:5px 7px;white-space:nowrap}
+  .keys span{font-size:10.5px;color:#94aab6;letter-spacing:.02em}
+
+  #fatal{position:fixed;inset:0;z-index:50;display:none;place-items:center;padding:30px;
+    background:#08111a;text-align:center}
+  #fatal.on{display:grid}
+  #fatal code{display:block;margin-top:12px;color:#ffb0a0;font-size:12px;max-width:70ch;line-height:1.6}
+
+  @media (max-width:640px){
+    .panel{padding:30px 24px 26px}
+    .keys{grid-template-columns:repeat(2,minmax(0,1fr))}
+    .hint{display:none}
+    .slot{width:50px;height:56px}
+    .hud-top{inset:14px 14px auto 14px}
+    .hotbar-wrap{bottom:14px}
+  }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="vignette"></div>
+<div id="underwater"></div>
+
+<div id="hud">
+  <div class="hud-top">
+    <div class="brand">
+      <div class="mark"></div>
+      <div>
+        <div class="brand-title">SKYBLOCK</div>
+        <div class="brand-sub">voxel sandbox · WebGL2</div>
+      </div>
+    </div>
+    <div class="stats">
+      <span id="fps">— fps</span>
+      <span id="pos">x 0 · y 0 · z 0</span>
+    </div>
+  </div>
+  <div class="hint">WASD move · Space jump · LMB break · RMB place · 1–5 blocks</div>
+  <div class="crosshair"><i></i><i></i></div>
+  <div class="hotbar-wrap">
+    <div class="selected-name" id="selName">Grass</div>
+    <div class="hotbar" id="hotbar"></div>
+    <div class="foot">1–5 select · Shift sprint · Esc pause</div>
+  </div>
+</div>
+
+<div id="overlay">
+  <div class="panel">
+    <div class="eyebrow" id="eyebrow">A hand-built world</div>
+    <h1>SKY<span>BLOCK</span></h1>
+    <p class="lede">An island of grass, stone, sand and sea — generated, meshed and lit from scratch in plain WebGL2. Break it, rebuild it, wander to the waterline.</p>
+    <div class="loading" id="loading">
+      <div class="bar"><div id="loadbar"></div></div>
+      <div class="loadtext" id="loadtext">Shaping terrain…</div>
+    </div>
+    <button id="play" hidden>Click to play</button>
+    <div class="keys">
+      <div><kbd>W A S D</kbd><span>Move</span></div>
+      <div><kbd>Mouse</kbd><span>Look</span></div>
+      <div><kbd>Space</kbd><span>Jump / swim</span></div>
+      <div><kbd>Shift</kbd><span>Sprint</span></div>
+      <div><kbd>LMB</kbd><span>Break block</span></div>
+      <div><kbd>RMB</kbd><span>Place block</span></div>
+    </div>
+  </div>
+</div>
+
+<div id="fatal"><div><strong>WebGL2 is unavailable.</strong><code id="fatalmsg">This browser or device could not create a WebGL2 context. Try a recent Chrome, Firefox, Edge or Safari with hardware acceleration enabled.</code></div></div>
+
+<script>
+"use strict";
+(function () {
+  /* =====================================================================
+     Skyblock — a single-file WebGL2 voxel sandbox.
+     No libraries, no external assets, no network requests.
+     ===================================================================== */
+
+  const canvas = document.getElementById("gl");
+  const overlay = document.getElementById("overlay");
+  const playBtn = document.getElementById("play");
+  const loadingEl = document.getElementById("loading");
+  const loadBar = document.getElementById("loadbar");
+  const loadText = document.getElementById("loadtext");
+  const eyebrow = document.getElementById("eyebrow");
+  const fpsEl = document.getElementById("fps");
+  const posEl = document.getElementById("pos");
+  const selNameEl = document.getElementById("selName");
+  const hotbarEl = document.getElementById("hotbar");
+  const underwaterEl = document.getElementById("underwater");
+  const fatalEl = document.getElementById("fatal");
+  const fatalMsg = document.getElementById("fatalmsg");
+
+  function fatal(message) {
+    fatalEl.classList.add("on");
+    if (message) fatalMsg.textContent = message;
+  }
+
+  const gl = canvas.getContext("webgl2", {
+    antialias: true,
+    alpha: false,
+    depth: true,
+    powerPreference: "high-performance",
+    preserveDrawingBuffer: false
+  });
+  if (!gl) { fatal(); return; }
+
+  /* ---------------------------------------------------------------------
+     World constants and stored blocks
+     --------------------------------------------------------------------- */
+  const WX = 128, WY = 64, WZ = 128;
+  const SEA = 20;
+  const CS = 16;
+  const CX = WX / CS, CZ = WZ / CS;
+
+  const AIR = 0, GRASS = 1, DIRT = 2, STONE = 3, SAND = 4, WOOD = 5, LEAVES = 6, WATER = 7;
+
+  const HOTBAR = [
+    { id: GRASS,  name: "Grass",  layer: 1 },
+    { id: DIRT,   name: "Dirt",   layer: 2 },
+    { id: STONE,  name: "Stone",  layer: 3 },
+    { id: WOOD,   name: "Oak Log", layer: 5 },
+    { id: LEAVES, name: "Leaves", layer: 7 }
+  ];
+
+  const blocks = new Uint8Array(WX * WY * WZ);
+  const bidx = (x, y, z) => x + WX * (z + WZ * y);
+
+  function getBlock(x, y, z) {
+    if (y < 0) return STONE;
+    if (y >= WY) return AIR;
+    if (x < 0 || x >= WX || z < 0 || z >= WZ) return AIR;
+    return blocks[x + WX * (z + WZ * y)];
+  }
+  function setBlockRaw(x, y, z, type) {
+    if (x < 0 || x >= WX || y < 0 || y >= WY || z < 0 || z >= WZ) return;
+    blocks[x + WX * (z + WZ * y)] = type;
+  }
+  const isOpaque = (b) => b >= 1 && b <= 6;
+
+  /* ---------------------------------------------------------------------
+     Deterministic value noise
+     --------------------------------------------------------------------- */
+  function hash2i(x, y, seed) {
+    let h = Math.imul(x | 0, 374761393) ^ Math.imul(y | 0, 668265263) ^ Math.imul(seed | 0, 69069);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+  const fade = (t) => t * t * (3 - 2 * t);
+  const clamp = (v, a, b) => v < a ? a : (v > b ? b : v);
+  function smoothstep(a, b, x) {
+    const t = clamp((x - a) / (b - a), 0, 1);
+    return t * t * (3 - 2 * t);
+  }
+  function vnoise2(x, y, seed) {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const u = fade(x - xi), v = fade(y - yi);
+    const a = hash2i(xi, yi, seed);
+    const b = hash2i(xi + 1, yi, seed);
+    const c = hash2i(xi, yi + 1, seed);
+    const d = hash2i(xi + 1, yi + 1, seed);
+    const ab = a + (b - a) * u;
+    const cd = c + (d - c) * u;
+    return ab + (cd - ab) * v;
+  }
+  function fbm2(x, y, octaves, seed) {
+    let amp = 0.5, freq = 1, sum = 0, norm = 0;
+    for (let o = 0; o < octaves; o++) {
+      sum += vnoise2(x * freq, y * freq, seed + o * 17) * amp;
+      norm += amp;
+      amp *= 0.5;
+      freq *= 2.03;
+    }
+    return sum / norm;
+  }
+
+  /* ---------------------------------------------------------------------
+     Terrain generation
+     --------------------------------------------------------------------- */
+  function generateWorld() {
+    for (let z = 0; z < WZ; z++) {
+      for (let x = 0; x < WX; x++) {
+        const nx = (x - WX / 2) / (WX / 2);
+        const nz = (z - WZ / 2) / (WZ / 2);
+        const d = Math.sqrt(nx * nx + nz * nz);
+
+        const broad = fbm2(x * 0.017 + 13.2, z * 0.017 - 7.7, 4, 11) - 0.5;
+        const detail = fbm2(x * 0.075 + 3.1, z * 0.075 + 9.4, 3, 23) - 0.5;
+
+        let h = 25 + broad * 30 + detail * 3.5;
+        h -= smoothstep(0.55, 1.04, d) * 26;
+        h = Math.round(clamp(h, 2, WY - 12));
+
+        const beach = h <= SEA + 2 && h >= SEA - 3;
+        for (let y = 0; y <= h; y++) {
+          let b;
+          if (y === 0) b = STONE;
+          else if (y === h) b = beach ? SAND : GRASS;
+          else if (y > h - 4) b = beach ? SAND : DIRT;
+          else b = STONE;
+          setBlockRaw(x, y, z, b);
+        }
+        for (let y = h + 1; y <= SEA; y++) setBlockRaw(x, y, z, WATER);
+      }
+    }
+    plantTrees();
+  }
+
+  function groundHeight(x, z) {
+    for (let y = WY - 1; y >= 0; y--) {
+      if (isOpaque(getBlock(x, y, z))) return y;
+    }
+    return -1;
+  }
+
+  function plantTree(x, baseY, z) {
+    const trunk = 4 + Math.floor(hash2i(x, z, 31) * 3);
+    const top = baseY + trunk;
+    for (let i = 1; i <= trunk; i++) {
+      if (getBlock(x, baseY + i, z) === AIR) setBlockRaw(x, baseY + i, z, WOOD);
+    }
+    for (let dy = -2; dy <= 2; dy++) {
+      const r = dy >= 1 ? 1 : 2;
+      const yy = top + dy;
+      if (yy >= WY) continue;
+      for (let dx = -r; dx <= r; dx++) {
+        for (let dz = -r; dz <= r; dz++) {
+          if (dx === 0 && dz === 0) continue;
+          if (dx * dx + dz * dz > r * r + 1) continue;
+          if (hash2i(x + dx * 7, z + dz * 7, dy + 90) < 0.12) continue;
+          if (getBlock(x + dx, yy, z + dz) === AIR) setBlockRaw(x + dx, yy, z + dz, LEAVES);
+        }
+      }
+    }
+    if (top + 1 < WY && getBlock(x, top + 1, z) === AIR) setBlockRaw(x, top + 1, z, LEAVES);
+  }
+
+  function plantTrees() {
+    for (let gz = 4; gz < WZ - 4; gz += 7) {
+      for (let gx = 4; gx < WX - 4; gx += 7) {
+        if (hash2i(gx, gz, 77) > 0.52) continue;
+        const tx = gx + Math.floor(hash2i(gx, gz, 78) * 4) - 1;
+        const tz = gz + Math.floor(hash2i(gx, gz, 79) * 4) - 1;
+        const h = groundHeight(tx, tz);
+        if (h < SEA + 2 || h > WY - 10) continue;
+        if (getBlock(tx, h, tz) !== GRASS) continue;
+        const slope = Math.max(
+          Math.abs(groundHeight(tx + 1, tz) - h),
+          Math.abs(groundHeight(tx - 1, tz) - h),
+          Math.abs(groundHeight(tx, tz + 1) - h),
+          Math.abs(groundHeight(tx, tz - 1) - h)
+        );
+        if (slope > 2) continue;
+        if (getBlock(tx, h + 3, tz) !== AIR) continue;
+        plantTree(tx, h, tz);
+      }
+    }
+  }
+
+  /* ---------------------------------------------------------------------
+     Player state and spawn
+     --------------------------------------------------------------------- */
+  const EYE = 1.62;
+  const P_R = 0.3;
+  const P_H = 1.8;
+
+  const player = {
+    x: WX / 2 + 0.5,
+    y: 44,
+    z: WZ / 2 + 0.5,
+    vx: 0, vy: 0, vz: 0,
+    onGround: false,
+    yaw: -2.6,
+    pitch: 0.02
+  };
+  let coyote = 0;
+  let spawnPoint = { x: player.x, y: player.y, z: player.z };
+
+  function findSpawn() {
+    const cx = WX >> 1, cz = WZ >> 1;
+    for (let r = 0; r < 52; r++) {
+      const count = Math.max(1, r * 8);
+      for (let a = 0; a < count; a++) {
+        const ang = (a / count) * Math.PI * 2;
+        const x = Math.round(cx + Math.cos(ang) * r * 0.9);
+        const z = Math.round(cz + Math.sin(ang) * r * 0.9);
+        if (x < 3 || x >= WX - 3 || z < 3 || z >= WZ - 3) continue;
+        const h = groundHeight(x, z);
+        if (h <= SEA + 1) continue;
+        const b = getBlock(x, h, z);
+        if (b !== GRASS && b !== SAND) continue;
+        if (getBlock(x, h + 1, z) !== AIR) continue;
+        if (getBlock(x, h + 2, z) !== AIR) continue;
+        if (getBlock(x, h + 3, z) === WOOD) continue;
+        return { x: x + 0.5, y: h + 1.02, z: z + 0.5 };
+      }
+    }
+    return { x: WX / 2 + 0.5, y: 44, z: WZ / 2 + 0.5 };
+  }
+
+  /* ---------------------------------------------------------------------
+     Procedural texture array (9 layers, 32x32, tileable within each layer)
+     --------------------------------------------------------------------- */
+  const TILE = 32;
+  const LAYERS = 9;
+
+  function clamp255(v) { return v < 0 ? 0 : (v > 255 ? 255 : v | 0); }
+  function put(img, x, y, r, g, b) {
+    const i = (y * TILE + x) * 4;
+    img[i] = clamp255(r);
+    img[i + 1] = clamp255(g);
+    img[i + 2] = clamp255(b);
+    img[i + 3] = 255;
+  }
+
+  function paintLayer(L, img) {
+    for (let y = 0; y < TILE; y++) {
+      for (let x = 0; x < TILE; x++) {
+        let r = 0, g = 0, b = 0;
+
+        if (L === 0) { // grass top
+          const n = hash2i(x, y, 101);
+          const clump = hash2i(x >> 2, y >> 2, 102);
+          r = 74 + n * 22 + clump * 8;
+          g = 126 + n * 14 + clump * 26;
+          b = 52 + n * 16;
+          if (n > 0.955) { r += 26; g += 22; b += 10; }
+          if (n < 0.05) { r -= 14; g -= 16; b -= 7; }
+        } else if (L === 1) { // grass side
+          const fringe = 7 + Math.floor(hash2i(x, 5, 201) * 5);
+          if (y < fringe) {
+            const n = hash2i(x, y, 202);
+            r = 70 + n * 20;
+            g = 118 + n * 24;
+            b = 50 + n * 14;
+            if (y === fringe - 1) { r -= 16; g -= 20; b -= 10; }
+          } else {
+            const n = hash2i(x, y, 203);
+            const patch = hash2i(x >> 2, y >> 2, 204);
+            r = 104 + n * 24;
+            g = 73 + n * 18;
+            b = 47 + n * 12;
+            if (patch > 0.78) { r -= 11; g -= 9; b -= 6; }
+            if (n > 0.965) { r += 30; g += 23; b += 14; }
+          }
+          if (y === fringe && hash2i(x, y, 205) > 0.62) {
+            r = 72; g = 120; b = 52;
+          }
+        } else if (L === 2) { // dirt
+          const n = hash2i(x, y, 301);
+          const patch = hash2i(x >> 2, y >> 2, 302);
+          r = 104 + n * 24;
+          g = 73 + n * 18;
+          b = 47 + n * 12;
+          if (patch > 0.79) { r -= 10; g -= 9; b -= 6; }
+          if (n > 0.97) { r += 28; g += 22; b += 14; }
+        } else if (L === 3) { // stone
+          const n = hash2i(x, y, 401);
+          const coarse = hash2i(x >> 1, y >> 1, 402);
+          let v = 118 + n * 26 + coarse * 10;
+          if (coarse > 0.84) v -= 22;
+          else if (coarse < 0.11) v += 13;
+          r = v; g = v + 2; b = v + 6;
+        } else if (L === 4) { // sand
+          const n = hash2i(x, y, 301 + 150);
+          r = 214 + n * 20;
+          g = 200 + n * 18;
+          b = 156 + n * 22;
+          if (n > 0.94) { r -= 16; g -= 14; b -= 12; }
+          if (n < 0.06) { r += 12; g += 10; b += 8; }
+        } else if (L === 5) { // wood side
+          const n = hash2i(x, y, 501);
+          const stripe = 0.5 + 0.5 * Math.sin(x * 0.85 + hash2i(x >> 3, 0, 502) * 2.0);
+          r = 94 + n * 20 - stripe * 12;
+          g = 65 + n * 14 - stripe * 8;
+          b = 41 + n * 10 - stripe * 5;
+          if (x % 9 === 0) { r -= 18; g -= 14; b -= 8; }
+          if (hash2i(x >> 2, y >> 2, 503) > 0.93) { r += 18; g += 12; b += 6; }
+        } else if (L === 6) { // wood top
+          const dx = x - 15.5, dy = y - 15.5;
+          const d = Math.sqrt(dx * dx + dy * dy);
+          if (d > 14.2) {
+            const n = hash2i(x, y, 601);
+            r = 88 + n * 16; g = 60 + n * 12; b = 38 + n * 8;
+          } else {
+            const ring = Math.sin(d * 1.6 + hash2i(x >> 2, y >> 2, 602) * 0.8);
+            r = 128 + ring * 22;
+            g = 94 + ring * 16;
+            b = 58 + ring * 10;
+          }
+        } else if (L === 7) { // leaves
+          const n = hash2i(x, y, 701);
+          r = 52 + n * 26;
+          g = 104 + n * 38;
+          b = 40 + n * 20;
+          if (hash2i(x >> 1, y >> 1, 702) > 0.85) { r -= 20; g -= 34; b -= 14; }
+          if (n > 0.9) { r += 18; g += 20; b += 8; }
+        } else { // water
+          const w = Math.sin(x * 0.55 + Math.sin(y * 0.3) * 1.5 + hash2i(x >> 2, y >> 2, 801) * 2.0);
+          r = 38 + w * 8;
+          g = 103 + w * 16;
+          b = 172 + w * 22;
+          if (w > 0.85) { r += 12; g += 18; b += 20; }
+        }
+        put(img, x, y, r, g, b);
+      }
+    }
+  }
+
+  function buildTextures() {
+    const data = new Uint8Array(TILE * TILE * 4 * LAYERS);
+    const canvases = [];
+    for (let L = 0; L < LAYERS; L++) {
+      const img = new Uint8Array(TILE * TILE * 4);
+      paintLayer(L, img);
+      data.set(img, L * TILE * TILE * 4);
+
+      const cv = document.createElement("canvas");
+      cv.width = TILE; cv.height = TILE;
+      const ctx = cv.getContext("2d");
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(img), TILE, TILE), 0, 0);
+      canvases.push(cv);
+    }
+    return { data, canvases };
+  }
+
+  const atlas = buildTextures();
+
+  let texture = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, TILE, TILE, LAYERS, 0, gl.RGBA, gl.UNSIGNED_BYTE, atlas.data);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.NEAREST_MIPMAP_LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
+  gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+  const aniso = gl.getExtension("EXT_texture_filter_anisotropic");
+  if (aniso) {
+    const maxAniso = gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT);
+    gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(4, maxAniso));
+  }
+
+  /* ---------------------------------------------------------------------
+     Shaders
+     --------------------------------------------------------------------- */
+  const SKY_VS = `#version 300 es
+  layout(location=0) in vec2 aPos;
+  out vec2 vNdc;
+  void main(){ vNdc = aPos; gl_Position = vec4(aPos, 0.0, 1.0); }`;
+
+  const SKY_FS = `#version 300 es
+  precision highp float;
+  in vec2 vNdc;
+  out vec4 outColor;
+
+  uniform vec3 uRight, uUp, uFwd, uSunDir;
+  uniform float uTanHalf, uAspect, uTime;
+
+  float hash21(vec2 p){
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+  }
+  float vnoise(vec2 p){
+    vec2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = hash21(i);
+    float b = hash21(i + vec2(1.0, 0.0));
+    float c = hash21(i + vec2(0.0, 1.0));
+    float d = hash21(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+  }
+  float fbm(vec2 p){
+    float v = 0.0, a = 0.5;
+    for (int i = 0; i < 4; i++){ v += a * vnoise(p); p = p * 2.03 + 17.1; a *= 0.5; }
+    return v;
+  }
+
+  void main(){
+    vec3 dir = normalize(uFwd + uRight * (vNdc.x * uAspect * uTanHalf) + uUp * (vNdc.y * uTanHalf));
+
+    vec3 zenith  = vec3(0.175, 0.435, 0.795);
+    vec3 horizon = vec3(0.735, 0.855, 0.960);
+    float up = clamp(dir.y, -1.0, 1.0);
+    float t = pow(clamp(up, 0.0, 1.0), 0.52);
+    vec3 col = mix(horizon, zenith, t);
+    if (up < 0.0){
+      col = mix(horizon, vec3(0.545, 0.705, 0.855), clamp(-up * 2.6, 0.0, 1.0));
+    }
+
+    float sd = max(dot(dir, uSunDir), 0.0);
+    col += vec3(1.0, 0.87, 0.62) * pow(sd, 220.0) * 0.55;
+    col += vec3(0.98, 0.97, 0.90) * smoothstep(0.99935, 0.99975, sd) * 1.15;
+    float horizonSun = pow(max(dot(normalize(vec3(dir.x, 0.0, dir.z)), normalize(vec3(uSunDir.x, 0.0, uSunDir.z))), 0.0), 6.0);
+    col += vec3(1.0, 0.86, 0.68) * horizonSun * (1.0 - t) * 0.07;
+
+    if (up > 0.015){
+      vec2 p = dir.xz / (up + 0.16) * 1.8;
+      p += vec2(uTime * 0.008, uTime * 0.003);
+      float n = fbm(p * 1.3);
+      float mask = smoothstep(0.515, 0.695, n);
+      float fade = smoothstep(0.02, 0.24, up);
+      vec3 cloudCol = mix(vec3(0.775, 0.835, 0.915), vec3(1.0, 0.995, 0.975), smoothstep(0.54, 0.86, n));
+      col = mix(col, cloudCol, mask * fade * 0.92);
+    }
+
+    outColor = vec4(col, 1.0);
+  }`;
+
+  const CHUNK_VS = `#version 300 es
+  layout(location=0) in vec3 aPos;
+  layout(location=1) in vec2 aUV;
+  layout(location=2) in float aLight;
+  layout(location=3) in float aLayer;
+  uniform mat4 uViewProj;
+  out vec2 vUV;
+  out float vLight;
+  out float vLayer;
+  out vec3 vWorld;
+  void main(){
+    vUV = aUV;
+    vLight = aLight;
+    vLayer = aLayer;
+    vWorld = aPos;
+    gl_Position = uViewProj * vec4(aPos, 1.0);
+  }`;
+
+  const CHUNK_FS = `#version 300 es
+  precision highp float;
+  precision highp sampler2DArray;
+  in vec2 vUV;
+  in float vLight;
+  in float vLayer;
+  in vec3 vWorld;
+  out vec4 outColor;
+
+  uniform sampler2DArray uTex;
+  uniform vec3 uCamPos;
+  uniform vec3 uFogColor;
+  uniform float uFogNear, uFogFar, uAlpha, uWater, uTime;
+
+  void main(){
+    vec2 uv = vUV;
+    if (uWater > 0.5){
+      uv += vec2(uTime * 0.024, uTime * 0.011);
+    }
+    vec4 texel = texture(uTex, vec3(uv, vLayer));
+
+    vec3 tint = mix(vec3(0.52, 0.60, 0.78), vec3(1.07, 1.025, 0.925), clamp(vLight, 0.0, 1.0));
+    vec3 col = texel.rgb * tint;
+
+    if (uWater > 0.5){
+      float shimmer = sin(vWorld.x * 1.7 + uTime * 1.35) * sin(vWorld.z * 1.25 - uTime * 1.05);
+      col += vec3(0.05, 0.085, 0.10) * (shimmer * 0.5 + 0.5);
+      col *= 0.94;
+    }
+
+    float dist = distance(vWorld, uCamPos);
+    float fog = smoothstep(uFogNear, uFogFar, dist);
+    col = mix(col, uFogColor, fog);
+
+    outColor = vec4(col, uAlpha * texel.a);
+  }`;
+
+  const LINE_VS = `#version 300 es
+  layout(location=0) in vec3 aPos;
+  uniform mat4 uViewProj;
+  void main(){ gl_Position = uViewProj * vec4(aPos, 1.0); }`;
+
+  const LINE_FS = `#version 300 es
+  precision highp float;
+  uniform vec3 uColor;
+  out vec4 outColor;
+  void main(){ outColor = vec4(uColor, 0.85); }`;
+
+  function compileShader(type, source) {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, source);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      const info = gl.getShaderInfoLog(sh);
+      gl.deleteShader(sh);
+      throw new Error("Shader compile failed: " + info);
+    }
+    return sh;
+  }
+
+  function createProgram(vsSrc, fsSrc) {
+    const vs = compileShader(gl.VERTEX_SHADER, vsSrc);
+    const fs = compileShader(gl.FRAGMENT_SHADER, fsSrc);
+    const program = gl.createProgram();
+    gl.attachShader(program, vs);
+    gl.attachShader(program, fs);
+    gl.linkProgram(program);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error("Program link failed: " + gl.getProgramInfoLog(program));
+    }
+    return program;
+  }
+
+  let chunkProg, skyProg, lineProg;
+  try {
+    chunkProg = createProgram(CHUNK_VS, CHUNK_FS);
+    skyProg = createProgram(SKY_VS, SKY_FS);
+    lineProg = createProgram(LINE_VS, LINE_FS);
+  } catch (err) {
+    fatal(err.message);
+    return;
+  }
+
+  const chunkU = {
+    viewProj: gl.getUniformLocation(chunkProg, "uViewProj"),
+    camPos: gl.getUniformLocation(chunkProg, "uCamPos"),
+    fogColor: gl.getUniformLocation(chunkProg, "uFogColor"),
+    fogNear: gl.getUniformLocation(chunkProg, "uFogNear"),
+    fogFar: gl.getUniformLocation(chunkProg, "uFogFar"),
+    alpha: gl.getUniformLocation(chunkProg, "uAlpha"),
+    water: gl.getUniformLocation(chunkProg, "uWater"),
+    time: gl.getUniformLocation(chunkProg, "uTime"),
+    tex: gl.getUniformLocation(chunkProg, "uTex")
+  };
+  const skyU = {
+    right: gl.getUniformLocation(skyProg, "uRight"),
+    up: gl.getUniformLocation(skyProg, "uUp"),
+    fwd: gl.getUniformLocation(skyProg, "uFwd"),
+    sun: gl.getUniformLocation(skyProg, "uSunDir"),
+    tanHalf: gl.getUniformLocation(skyProg, "uTanHalf"),
+    aspect: gl.getUniformLocation(skyProg, "uAspect"),
+    time: gl.getUniformLocation(skyProg, "uTime")
+  };
+  const lineU = {
+    viewProj: gl.getUniformLocation(lineProg, "uViewProj"),
+    color: gl.getUniformLocation(lineProg, "uColor")
+  };
+
+  /* ---------------------------------------------------------------------
+     Meshing
+     --------------------------------------------------------------------- */
+  const FACES = [
+    { n: [1, 0, 0], u: 2, v: 1, shade: 0.80,
+      c: [[1, 0, 1], [1, 0, 0], [1, 1, 0], [1, 1, 1]],
+      uv: [[0, 1], [1, 1], [1, 0], [0, 0]] },
+    { n: [-1, 0, 0], u: 2, v: 1, shade: 0.72,
+      c: [[0, 0, 0], [0, 0, 1], [0, 1, 1], [0, 1, 0]],
+      uv: [[0, 1], [1, 1], [1, 0], [0, 0]] },
+    { n: [0, 1, 0], u: 0, v: 2, shade: 1.00,
+      c: [[0, 1, 1], [1, 1, 1], [1, 1, 0], [0, 1, 0]],
+      uv: [[0, 0], [1, 0], [1, 1], [0, 1]] },
+    { n: [0, -1, 0], u: 0, v: 2, shade: 0.46,
+      c: [[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]],
+      uv: [[0, 0], [1, 0], [1, 1], [0, 1]] },
+    { n: [0, 0, 1], u: 0, v: 1, shade: 0.66,
+      c: [[0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]],
+      uv: [[0, 1], [1, 1], [1, 0], [0, 0]] },
+    { n: [0, 0, -1], u: 0, v: 1, shade: 0.86,
+      c: [[1, 0, 0], [0, 0, 0], [0, 1, 0], [1, 1, 0]],
+      uv: [[0, 1], [1, 1], [1, 0], [0, 0]] }
+  ];
+
+  function layerFor(block, faceIndex) {
+    switch (block) {
+      case GRASS: return faceIndex === 2 ? 0 : (faceIndex === 3 ? 2 : 1);
+      case DIRT: return 2;
+      case STONE: return 3;
+      case SAND: return 4;
+      case WOOD: return (faceIndex === 2 || faceIndex === 3) ? 6 : 5;
+      case LEAVES: return 7;
+      case WATER: return 8;
+      default: return 3;
+    }
+  }
+
+  class MeshBuilder {
+    constructor() {
+      this.verts = [];
+      this.indices = [];
+      this.count = 0;
+    }
+    quad(x, y, z, face, layer, useAO, fixedLight) {
+      const base = this.count;
+      const fx = face.n[0], fy = face.n[1], fz = face.n[2];
+      const bx = x + fx, by = y + fy, bz = z + fz;
+
+      for (let k = 0; k < 4; k++) {
+        const corner = face.c[k];
+        const uv = face.uv[k];
+        let light = fixedLight !== undefined ? fixedLight : face.shade;
+
+        if (useAO) {
+          const du = corner[face.u] === 1 ? 1 : -1;
+          const dv = corner[face.v] === 1 ? 1 : -1;
+          const su = [0, 0, 0], sv = [0, 0, 0];
+          su[face.u] = du;
+          sv[face.v] = dv;
+
+          const s1 = isOpaque(getBlock(bx + su[0], by + su[1], bz + su[2])) ? 1 : 0;
+          const s2 = isOpaque(getBlock(bx + sv[0], by + sv[1], bz + sv[2])) ? 1 : 0;
+          const sc = isOpaque(getBlock(bx + su[0] + sv[0], by + su[1] + sv[1], bz + su[2] + sv[2])) ? 1 : 0;
+          const ao = (s1 && s2) ? 0 : 3 - (s1 + s2 + sc);
+          light *= 0.62 + 0.38 * (ao / 3);
+        }
+
+        this.verts.push(
+          x + corner[0], y + corner[1], z + corner[2],
+          uv[0], uv[1],
+          light, layer
+        );
+      }
+
+      this.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+      this.count += 4;
+    }
+  }
+
+  function uploadMesh(builder) {
+    if (builder.count === 0) return null;
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(builder.verts), gl.STATIC_DRAW);
+
+    const ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(builder.indices), gl.STATIC_DRAW);
+
+    const stride = 7 * 4;
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 3 * 4);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 1, gl.FLOAT, false, stride, 5 * 4);
+    gl.enableVertexAttribArray(3);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 6 * 4);
+
+    gl.bindVertexArray(null);
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+
+    return { vao, vbo, ibo, count: builder.indices.length };
+  }
+
+  function deleteMesh(mesh) {
+    if (!mesh) return;
+    gl.deleteBuffer(mesh.vbo);
+    gl.deleteBuffer(mesh.ibo);
+    gl.deleteVertexArray(mesh.vao);
+  }
+
+  function buildChunk(cx, cz) {
+    const ox = cx * CS, oz = cz * CS;
+    const opaque = new MeshBuilder();
+    const water = new MeshBuilder();
+
+    for (let y = 0; y < WY; y++) {
+      for (let z = 0; z < CS; z++) {
+        for (let x = 0; x < CS; x++) {
+          const wx = ox + x, wz = oz + z;
+          const b = getBlock(wx, y, wz);
+          if (b === AIR) continue;
+
+          if (b === WATER) {
+            for (let fi = 0; fi < 6; fi++) {
+              const f = FACES[fi];
+              if (getBlock(wx + f.n[0], y + f.n[1], wz + f.n[2]) !== AIR) continue;
+              water.quad(wx, y, wz, f, 8, false, f.shade * 0.95);
+            }
+            continue;
+          }
+
+          for (let fi = 0; fi < 6; fi++) {
+            const f = FACES[fi];
+            const nb = getBlock(wx + f.n[0], y + f.n[1], wz + f.n[2]);
+            if (isOpaque(nb)) continue;
+            opaque.quad(wx, y, wz, f, layerFor(b, fi), true);
+          }
+        }
+      }
+    }
+
+    return { cx, cz, opaque: uploadMesh(opaque), water: uploadMesh(water) };
+  }
+
+  const chunks = new Array(CX * CZ).fill(null);
+
+  function rebuildChunk(cx, cz) {
+    if (cx < 0 || cx >= CX || cz < 0 || cz >= CZ) return;
+    const i = cx + cz * CX;
+    const old = chunks[i];
+    if (old) {
+      deleteMesh(old.opaque);
+      deleteMesh(old.water);
+    }
+    chunks[i] = buildChunk(cx, cz);
+  }
+
+  function editBlock(bx, by, bz, type) {
+    if (bx < 0 || bx >= WX || by < 0 || by >= WY || bz < 0 || bz >= WZ) return;
+    setBlockRaw(bx, by, bz, type);
+    const cx = Math.floor(bx / CS), cz = Math.floor(bz / CS);
+    const lx = bx - cx * CS, lz = bz - cz * CS;
+    rebuildChunk(cx, cz);
+    if (lx === 0) rebuildChunk(cx - 1, cz);
+    if (lx === CS - 1) rebuildChunk(cx + 1, cz);
+    if (lz === 0) rebuildChunk(cx, cz - 1);
+    if (lz === CS - 1) rebuildChunk(cx, cz + 1);
+  }
+
+  /* ---------------------------------------------------------------------
+     Sky quad / highlight line buffers
+     --------------------------------------------------------------------- */
+  const skyVao = gl.createVertexArray();
+  gl.bindVertexArray(skyVao);
+  const skyBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  const lineVao = gl.createVertexArray();
+  gl.bindVertexArray(lineVao);
+  const lineBuf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(24 * 3), gl.DYNAMIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+  gl.bindVertexArray(null);
+
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
+  gl.enable(gl.DEPTH_TEST);
+  gl.depthFunc(gl.LEQUAL);
+  gl.disable(gl.CULL_FACE);
+
+  /* ---------------------------------------------------------------------
+     Camera / matrix helpers
+     --------------------------------------------------------------------- */
+  const FOV = 72 * Math.PI / 180;
+  const proj = new Float32Array(16);
+  const view = new Float32Array(16);
+  const viewProj = new Float32Array(16);
+  const eye = new Float32Array(3);
+
+  function perspective(out, fovy, aspect, near, far) {
+    const f = 1 / Math.tan(fovy / 2);
+    out.fill(0);
+    out[0] = f / aspect;
+    out[5] = f;
+    out[10] = (far + near) / (near - far);
+    out[11] = -1;
+    out[14] = (2 * far * near) / (near - far);
+  }
+
+  function makeView(out, ex, ey, ez, right, up, fwd) {
+    out[0] = right[0]; out[1] = up[0]; out[2] = -fwd[0]; out[3] = 0;
+    out[4] = right[1]; out[5] = up[1]; out[6] = -fwd[1]; out[7] = 0;
+    out[8] = right[2]; out[9] = up[2]; out[10] = -fwd[2]; out[11] = 0;
+    out[12] = -(right[0] * ex + right[1] * ey + right[2] * ez);
+    out[13] = -(up[0] * ex + up[1] * ey + up[2] * ez);
+    out[14] = fwd[0] * ex + fwd[1] * ey + fwd[2] * ez;
+    out[15] = 1;
+  }
+
+  function mulMat(out, a, b) {
+    for (let c = 0; c < 4; c++) {
+      for (let r = 0; r < 4; r++) {
+        out[c * 4 + r] =
+          a[r] * b[c * 4] +
+          a[4 + r] * b[c * 4 + 1] +
+          a[8 + r] * b[c * 4 + 2] +
+          a[12 + r] * b[c * 4 + 3];
+      }
+    }
+  }
+
+  function resize() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.floor(window.innerWidth * dpr));
+    const h = Math.max(1, Math.floor(window.innerHeight * dpr));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+  }
+  window.addEventListener("resize", resize);
+  resize();
+
+  const camera = {
+    fwd: [0, 0, -1],
+    right: [1, 0, 0],
+    up: [0, 1, 0]
+  };
+
+  function updateCamera() {
+    const cy = Math.cos(player.yaw), sy = Math.sin(player.yaw);
+    const cp = Math.cos(player.pitch), sp = Math.sin(player.pitch);
+    camera.fwd = [sy * cp, sp, -cy * cp];
+    camera.right = [cy, 0, sy];
+    const r = camera.right, f = camera.fwd;
+    camera.up = [
+      r[1] * f[2] - r[2] * f[1],
+      r[2] * f[0] - r[0] * f[2],
+      r[0] * f[1] - r[1] * f[0]
+    ];
+    eye[0] = player.x;
+    eye[1] = player.y + EYE;
+    eye[2] = player.z;
+  }
+
+  /* ---------------------------------------------------------------------
+     Input
+     --------------------------------------------------------------------- */
+  const keys = new Set();
+  let locked = false;
+  let worldReady = false;
+
+  function requestLock() {
+    if (!worldReady) return;
+    try {
+      const p = canvas.requestPointerLock();
+      if (p && typeof p.catch === "function") p.catch(function () {});
+    } catch (err) { /* ignore */ }
+  }
+
+  canvas.addEventListener("click", function () {
+    if (!locked) requestLock();
+  });
+
+  playBtn.addEventListener("click", function (e) {
+    e.stopPropagation();
+    requestLock();
+  });
+
+  document.addEventListener("pointerlockchange", function () {
+    locked = document.pointerLockElement === canvas;
+    if (locked) {
+      overlay.classList.add("hidden");
+    } else {
+      keys.clear();
+      if (worldReady) {
+        overlay.classList.remove("hidden");
+        eyebrow.textContent = "Paused";
+        playBtn.textContent = "Click to resume";
+      }
+    }
+  });
+
+  document.addEventListener("mousemove", function (e) {
+    if (!locked) return;
+    player.yaw -= e.movementX * 0.0022;
+    player.pitch -= e.movementY * 0.0022;
+    const lim = Math.PI / 2 - 0.012;
+    player.pitch = Math.max(-lim, Math.min(lim, player.pitch));
+  });
+
+  window.addEventListener("keydown", function (e) {
+    if (!worldReady) return;
+    if (!locked) return;
+    if (e.code === "Space" || e.code.startsWith("Arrow")) e.preventDefault();
+    keys.add(e.code);
+    if (e.code.startsWith("Digit")) {
+      const n = Number(e.code.slice(5));
+      if (n >= 1 && n <= HOTBAR.length) {
+        selected = n - 1;
+        updateHotbar();
+      }
+    }
+  });
+
+  window.addEventListener("keyup", function (e) {
+    keys.delete(e.code);
+  });
+
+  window.addEventListener("blur", function () {
+    keys.clear();
+  });
+
+  window.addEventListener("contextmenu", function (e) {
+    e.preventDefault();
+  });
+
+  window.addEventListener("wheel", function (e) {
+    if (!locked) return;
+    e.preventDefault();
+    selected = (selected + (e.deltaY > 0 ? 1 : -1) + HOTBAR.length) % HOTBAR.length;
+    updateHotbar();
+  }, { passive: false });
+
+  let selected = 0;
+
+  function updateHotbar() {
+    const slots = hotbarEl.children;
+    for (let i = 0; i < slots.length; i++) {
+      slots[i].classList.toggle("sel", i === selected);
+    }
+    selNameEl.textContent = HOTBAR[selected].name;
+  }
+
+  function buildHotbarDOM() {
+    HOTBAR.forEach(function (item, i) {
+      const slot = document.createElement("div");
+      slot.className = "slot" + (i === 0 ? " sel" : "");
+
+      const key = document.createElement("span");
+      key.className = "key";
+      key.textContent = String(i + 1);
+
+      const cv = document.createElement("canvas");
+      cv.width = TILE;
+      cv.height = TILE;
+      cv.getContext("2d").drawImage(atlas.canvases[item.layer], 0, 0);
+
+      const name = document.createElement("span");
+      name.className = "slot-name";
+      name.textContent = item.name;
+
+      slot.appendChild(key);
+      slot.appendChild(cv);
+      slot.appendChild(name);
+      hotbarEl.appendChild(slot);
+    });
+    selNameEl.textContent = HOTBAR[0].name;
+  }
+
+  /* ---------------------------------------------------------------------
+     Raycast and block editing
+     --------------------------------------------------------------------- */
+  function raycast(ox, oy, oz, dx, dy, dz, maxDist) {
+    let x = Math.floor(ox), y = Math.floor(oy), z = Math.floor(oz);
+    const stepX = dx > 0 ? 1 : (dx < 0 ? -1 : 0);
+    const stepY = dy > 0 ? 1 : (dy < 0 ? -1 : 0);
+    const stepZ = dz > 0 ? 1 : (dz < 0 ? -1 : 0);
+    const tDeltaX = stepX !== 0 ? Math.abs(1 / dx) : Infinity;
+    const tDeltaY = stepY !== 0 ? Math.abs(1 / dy) : Infinity;
+    const tDeltaZ = stepZ !== 0 ? Math.abs(1 / dz) : Infinity;
+
+    let tMaxX = stepX > 0 ? ((x + 1) - ox) / dx : (stepX < 0 ? (x - ox) / dx : Infinity);
+    let tMaxY = stepY > 0 ? ((y + 1) - oy) / dy : (stepY < 0 ? (y - oy) / dy : Infinity);
+    let tMaxZ = stepZ > 0 ? ((z + 1) - oz) / dz : (stepZ < 0 ? (z - oz) / dz : Infinity);
+
+    let nx = 0, ny = 0, nz = 0;
+    let t = 0;
+
+    while (t <= maxDist) {
+      if (tMaxX < tMaxY && tMaxX < tMaxZ) {
+        x += stepX; t = tMaxX; tMaxX += tDeltaX;
+        nx = -stepX; ny = 0; nz = 0;
+      } else if (tMaxY < tMaxZ) {
+        y += stepY; t = tMaxY; tMaxY += tDeltaY;
+        nx = 0; ny = -stepY; nz = 0;
+      } else {
+        z += stepZ; t = tMaxZ; tMaxZ += tDeltaZ;
+        nx = 0; ny = 0; nz = -stepZ;
+      }
+      if (t > maxDist) break;
+      if (isOpaque(getBlock(x, y, z))) {
+        return { x, y, z, nx, ny, nz };
+      }
+    }
+    return null;
+  }
+
+  function currentHit() {
+    const o = eye;
+    const f = camera.fwd;
+    return raycast(o[0], o[1], o[2], f[0], f[1], f[2], 6.5);
+  }
+
+  function blockIntersectsPlayer(bx, by, bz) {
+    return (bx + 1 > player.x - P_R && bx < player.x + P_R &&
+            by + 1 > player.y && by < player.y + P_H &&
+            bz + 1 > player.z - P_R && bz < player.z + P_R);
+  }
+
+  function doBreak() {
+    const hit = currentHit();
+    if (!hit) return;
+    if (hit.y <= 0) return;
+    editBlock(hit.x, hit.y, hit.z, AIR);
+  }
+
+  function doPlace() {
+    const hit = currentHit();
+    if (!hit) return;
+    const nx = hit.x + hit.nx;
+    const ny = hit.y + hit.ny;
+    const nz = hit.z + hit.nz;
+    if (nx < 0 || nx >= WX || ny < 1 || ny >= WY || nz < 0 || nz >= WZ) return;
+    const existing = getBlock(nx, ny, nz);
+    if (existing !== AIR && existing !== WATER) return;
+    if (blockIntersectsPlayer(nx, ny, nz)) return;
+    editBlock(nx, ny, nz, HOTBAR[selected].id);
+  }
+
+  window.addEventListener("mousedown", function (e) {
+    if (!locked) return;
+    if (e.button === 0) doBreak();
+    else if (e.button === 2) doPlace();
+  });
+
+  /* ---------------------------------------------------------------------
+     Physics
+     --------------------------------------------------------------------- */
+  function collidesAt(px, py, pz) {
+    const e = 1e-4;
+    const x0 = Math.floor(px - P_R), x1 = Math.floor(px + P_R - e);
+    const y0 = Math.floor(py), y1 = Math.floor(py + P_H - e);
+    const z0 = Math.floor(pz - P_R), z1 = Math.floor(pz + P_R - e);
+    for (let y = y0; y <= y1; y++) {
+      for (let z = z0; z <= z1; z++) {
+        for (let x = x0; x <= x1; x++) {
+          if (isOpaque(getBlock(x, y, z))) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  function stepPlayer(h, inWater) {
+    const grounded = player.onGround;
+    let old = player.x;
+    player.x += player.vx * h;
+    if (collidesAt(player.x, player.y, player.z)) {
+      if (grounded && !inWater && !collidesAt(player.x, player.y + 1.05, player.z)) {
+        player.y += 1.05;
+      } else {
+        player.x = old;
+        player.vx = 0;
+      }
+    }
+
+    old = player.z;
+    player.z += player.vz * h;
+    if (collidesAt(player.x, player.y, player.z)) {
+      if (grounded && !inWater && !collidesAt(player.x, player.y + 1.05, player.z)) {
+        player.y += 1.05;
+      } else {
+        player.z = old;
+        player.vz = 0;
+      }
+    }
+
+    player.onGround = false;
+    old = player.y;
+    player.y += player.vy * h;
+    if (collidesAt(player.x, player.y, player.z)) {
+      player.y = old;
+      if (player.vy < 0) player.onGround = true;
+      player.vy = 0;
+    }
+
+    player.x = clamp(player.x, 0.35, WX - 0.35);
+    player.z = clamp(player.z, 0.35, WZ - 0.35);
+  }
+
+  function updatePlayer(dt) {
+    let f = 0, s = 0;
+    if (keys.has("KeyW")) f += 1;
+    if (keys.has("KeyS")) f -= 1;
+    if (keys.has("KeyD")) s += 1;
+    if (keys.has("KeyA")) s -= 1;
+
+    const yaw = player.yaw;
+    const forward = [Math.sin(yaw), 0, -Math.cos(yaw)];
+    const right = [Math.cos(yaw), 0, Math.sin(yaw)];
+    let wx = forward[0] * f + right[0] * s;
+    let wz = forward[2] * f + right[2] * s;
+    const len = Math.hypot(wx, wz);
+    if (len > 0) { wx /= len; wz /= len; }
+
+    const feet = getBlock(Math.floor(player.x), Math.floor(player.y + 0.3), Math.floor(player.z));
+    const head = getBlock(Math.floor(player.x), Math.floor(player.y + EYE), Math.floor(player.z));
+    const inWater = feet === WATER || head === WATER;
+
+    const sprint = keys.has("ShiftLeft") || keys.has("ShiftRight");
+    const speed = inWater ? 3.0 : (sprint ? 7.0 : 4.7);
+    const accel = (player.onGround || inWater) ? 14 : 6;
+    const k = 1 - Math.exp(-accel * dt);
+    player.vx += (wx * speed - player.vx) * k;
+    player.vz += (wz * speed - player.vz) * k;
+
+    if (player.onGround) coyote = 0.1;
+    else coyote = Math.max(0, coyote - dt);
+
+    if (inWater) {
+      player.vy -= 9 * dt;
+      if (keys.has("Space")) player.vy += 30 * dt;
+      player.vy = clamp(player.vy, -4.5, 3.6);
+    } else {
+      if (keys.has("Space") && coyote > 0) {
+        player.vy = 8.8;
+        coyote = 0;
+        player.onGround = false;
+      }
+      player.vy -= 27 * dt;
+      player.vy = Math.max(player.vy, -55);
+    }
+
+    const distance = Math.hypot(player.vx, player.vy, player.vz) * dt;
+    const steps = Math.max(1, Math.min(8, Math.ceil(distance / 0.08)));
+    const h = dt / steps;
+    for (let i = 0; i < steps; i++) stepPlayer(h, inWater);
+
+    if (player.y < -6) {
+      player.x = spawnPoint.x;
+      player.y = spawnPoint.y + 3;
+      player.z = spawnPoint.z;
+      player.vx = player.vy = player.vz = 0;
+    }
+  }
+
+  /* ---------------------------------------------------------------------
+     Render
+     --------------------------------------------------------------------- */
+  const SUN_DIR = (function () {
+    const v = [-0.42, 0.58, 0.70];
+    const l = Math.hypot(v[0], v[1], v[2]);
+    return [v[0] / l, v[1] / l, v[2] / l];
+  })();
+
+  const fogNormal = new Float32Array([0.735, 0.855, 0.960]);
+  const fogUnder = new Float32Array([0.075, 0.275, 0.395]);
+  const lineVerts = new Float32Array(24 * 3);
+
+  function boxLines(x, y, z, out) {
+    const e = 0.004;
+    const x0 = x - e, y0 = y - e, z0 = z - e;
+    const x1 = x + 1 + e, y1 = y + 1 + e, z1 = z + 1 + e;
+    const v = [
+      x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1,
+      x0, y1, z0, x1, y1, z0, x1, y1, z1, x0, y1, z1
+    ];
+    const eIdx = [0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7];
+    for (let i = 0; i < eIdx.length; i++) {
+      const vi = eIdx[i] * 3;
+      out[i * 3] = v[vi];
+      out[i * 3 + 1] = v[vi + 1];
+      out[i * 3 + 2] = v[vi + 2];
+    }
+  }
+
+  function drawSky(time) {
+    gl.useProgram(skyProg);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+
+    gl.uniform3fv(skyU.right, camera.right);
+    gl.uniform3fv(skyU.up, camera.up);
+    gl.uniform3fv(skyU.fwd, camera.fwd);
+    gl.uniform3fv(skyU.sun, SUN_DIR);
+    gl.uniform1f(skyU.tanHalf, Math.tan(FOV / 2));
+    gl.uniform1f(skyU.aspect, canvas.width / canvas.height);
+    gl.uniform1f(skyU.time, time);
+
+    gl.bindVertexArray(skyVao);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    gl.depthMask(true);
+    gl.enable(gl.DEPTH_TEST);
+  }
+
+  function drawWorld(time, underwater) {
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0.68, 0.82, 0.93, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+    updateCamera();
+    const aspect = canvas.width / canvas.height;
+    perspective(proj, FOV, aspect, 0.06, 320);
+    makeView(view, eye[0], eye[1], eye[2], camera.right, camera.up, camera.fwd);
+    mulMat(viewProj, proj, view);
+
+    drawSky(time);
+
+    gl.useProgram(chunkProg);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, texture);
+    gl.uniform1i(chunkU.tex, 0);
+    gl.uniformMatrix4fv(chunkU.viewProj, false, viewProj);
+    gl.uniform3fv(chunkU.camPos, eye);
+    gl.uniform3fv(chunkU.fogColor, underwater ? fogUnder : fogNormal);
+    gl.uniform1f(chunkU.fogNear, underwater ? 0.5 : 38);
+    gl.uniform1f(chunkU.fogFar, underwater ? 26 : 108);
+    gl.uniform1f(chunkU.time, time);
+
+    gl.disable(gl.BLEND);
+    gl.depthMask(true);
+    gl.uniform1f(chunkU.water, 0);
+    gl.uniform1f(chunkU.alpha, 1);
+
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i];
+      if (!chunk || !chunk.opaque) continue;
+      gl.bindVertexArray(chunk.opaque.vao);
+      gl.drawElements(gl.TRIANGLES, chunk.opaque.count, gl.UNSIGNED_INT, 0);
+    }
+
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthMask(false);
+    gl.uniform1f(chunkU.water, 1);
+    gl.uniform1f(chunkU.alpha, 0.78);
+
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i];
+      if (!chunk || !chunk.water) continue;
+      gl.bindVertexArray(chunk.water.vao);
+      gl.drawElements(gl.TRIANGLES, chunk.water.count, gl.UNSIGNED_INT, 0);
+    }
+
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+
+    const hit = currentHit();
+    if (hit) {
+      boxLines(hit.x, hit.y, hit.z, lineVerts);
+      gl.useProgram(lineProg);
+      gl.uniformMatrix4fv(lineU.viewProj, false, viewProj);
+      gl.uniform3f(lineU.color, 0.03, 0.05, 0.04);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+      gl.bindVertexArray(lineVao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, lineBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, lineVerts);
+      gl.drawArrays(gl.LINES, 0, 24);
+      gl.disable(gl.BLEND);
+    }
+
+    gl.bindVertexArray(null);
+  }
+
+  /* ---------------------------------------------------------------------
+     HUD / loop
+     --------------------------------------------------------------------- */
+  let prevTime = performance.now();
+  let fpsAccum = 0;
+  let fpsFrames = 0;
+  let wasUnderwater = false;
+
+  function updateHUD(dt) {
+    fpsAccum += dt;
+    fpsFrames++;
+    if (fpsAccum >= 0.5) {
+      fpsEl.textContent = Math.round(fpsFrames / fpsAccum) + " fps";
+      posEl.textContent = "x " + Math.floor(player.x) + " · y " + Math.floor(player.y) + " · z " + Math.floor(player.z);
+      fpsAccum = 0;
+      fpsFrames = 0;
+    }
+
+    const under = getBlock(Math.floor(eye[0]), Math.floor(eye[1]), Math.floor(eye[2])) === WATER;
+    if (under !== wasUnderwater) {
+      underwaterEl.classList.toggle("on", under);
+      wasUnderwater = under;
+    }
+  }
+
+  function loop(now) {
+    const dt = Math.min(0.1, (now - prevTime) / 1000);
+    prevTime = now;
+    const time = now / 1000;
+
+    if (worldReady && locked) updatePlayer(dt);
+    updateCamera();
+
+    const under = getBlock(Math.floor(eye[0]), Math.floor(eye[1]), Math.floor(eye[2])) === WATER;
+    drawWorld(time, under);
+    updateHUD(dt);
+
+    requestAnimationFrame(loop);
+  }
+
+  /* ---------------------------------------------------------------------
+     Boot: world generation and incremental chunk meshing
+     --------------------------------------------------------------------- */
+  const buildQueue = [];
+  for (let cz = 0; cz < CZ; cz++) {
+    for (let cx = 0; cx < CX; cx++) buildQueue.push([cx, cz]);
+  }
+  const totalChunks = buildQueue.length;
+
+  function startWorld() {
+    loadText.textContent = "Shaping terrain…";
+    generateWorld();
+    spawnPoint = findSpawn();
+    player.x = spawnPoint.x;
+    player.y = spawnPoint.y;
+    player.z = spawnPoint.z;
+    player.yaw = -2.6;
+    player.pitch = 0.03;
+    buildHotbarDOM();
+    prevTime = performance.now();
+    requestAnimationFrame(loop);
+    meshNext();
+  }
+
+  function meshNext() {
+    const start = performance.now();
+    while (buildQueue.length && performance.now() - start < 10) {
+      const item = buildQueue.shift();
+      const cx = item[0], cz = item[1];
+      chunks[cx + cz * CX] = buildChunk(cx, cz);
+    }
+    const done = totalChunks - buildQueue.length;
+    const pct = Math.round((done / totalChunks) * 100);
+    loadBar.style.width = pct + "%";
+    loadText.textContent = "Building terrain mesh… " + done + " / " + totalChunks;
+
+    if (buildQueue.length) {
+      requestAnimationFrame(meshNext);
+    } else {
+      finishWorld();
+    }
+  }
+
+  function finishWorld() {
+    worldReady = true;
+    loadBar.style.width = "100%";
+    loadText.textContent = "Ready";
+    loadingEl.hidden = true;
+    playBtn.hidden = false;
+    eyebrow.textContent = "A hand-built world";
+    prevTime = performance.now();
+  }
+
+  document.addEventListener("keydown", function (e) {
+    if (e.code === "Enter" && worldReady && !locked && !playBtn.hidden) requestLock();
+  });
+
+  // First paint shows the sky + overlay, then generation begins.
+  requestAnimationFrame(function () {
+    requestAnimationFrame(function () {
+      setTimeout(startWorld, 40);
+    });
+  });
+})();
+</script>
+</body>
+</html>
