@@ -12,7 +12,7 @@
   #fallback .card{max-width:520px;background:#111923;border:1px solid #2a3a55;border-radius:20px;padding:36px;box-shadow:0 20px 60px #0008}
   #fallback h1{margin:0 0 12px;font-size:28px}
   #fallback p{margin:0;color:#9bb0d0;line-height:1.5}
-  #titleOverlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(5,10,20,0.55);backdrop-filter:blur(2px);z-index:10}
+  #titleOverlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:rgba(6,16,28,0.38);backdrop-filter:blur(3px);z-index:10}
   #titleOverlay.hidden{display:none}
   .modal{background:#111923;border:1px solid #2a3a55;border-radius:24px;padding:34px 40px;max-width:560px;text-align:center;box-shadow:0 24px 80px #000a}
   .eyebrow{color:#88cc44;font-weight:700;letter-spacing:2px;font-size:12px;margin-bottom:8px}
@@ -34,11 +34,12 @@
   .slot.sel{border-color:#99ee44;box-shadow:0 0 12px #99ee4455}
   .swatch{width:22px;height:22px;border-radius:4px;margin-bottom:2px;border:1px solid #0006}
   #hud{position:fixed;top:14px;left:14px;color:#e8f0ff;font-size:13px;text-shadow:0 1px 3px #000;z-index:5;pointer-events:none}
-  #underwater{position:fixed;inset:0;pointer-events:none;z-index:4;background:radial-gradient(ellipse at 50% 38%,rgba(70,180,205,0.10),rgba(12,52,72,0.55) 82%);display:none}
+  #underwater{position:fixed;inset:0;pointer-events:none;z-index:4;background:radial-gradient(ellipse at 50% -5%,rgba(160,240,255,0.34),transparent 58%),linear-gradient(180deg,rgba(30,130,160,0.16),rgba(4,30,48,0.58));display:none}
   #underwater.show{display:block}
+  body.menu #crosshair,body.menu #hotbar,body.menu #hud{display:none}
 </style>
 </head>
-<body>
+<body class="menu">
 <canvas id="c"></canvas>
 <div id="fallback"><div class="card"><h1>WebGL2 unavailable</h1><p>This sandbox needs a browser with WebGL2. Please try a modern desktop browser.</p></div></div>
 <div id="titleOverlay">
@@ -65,1148 +66,822 @@
 <script>
 'use strict';
 
-// ---------------------------------------------------------------------------
-// Renderer boot.  Everything below is hand-written WebGL2: no libraries, no
-// image files, no network.  If the context is missing we stop right here and
-// show the note in the markup.
-// ---------------------------------------------------------------------------
-const canvasEl = document.getElementById('c');
-const gl = canvasEl.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
+const canvas = document.getElementById('c');
+const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
 if (!gl) {
   document.getElementById('fallback').classList.add('show');
-  canvasEl.style.display = 'none';
+  canvas.style.display = 'none';
   throw new Error('WebGL2 is not available');
 }
 
 const params = new URLSearchParams(location.search);
 const SHOT = params.get('shot');
+const FREEZE = SHOT === 'title' || SHOT === 'break' || SHOT === 'underwater';
 const SEED = (parseInt(params.get('seed') || '7', 10) | 0) || 7;
 
-// ---------------------------------------------------------------------------
-// World constants
-// ---------------------------------------------------------------------------
-const WX = 128, WY = 64, WZ = 128;
-const SEA = 20;
+const WX = 80, WY = 48, WZ = 80;
+const SEA = 18;
 const CHUNK = 16;
 const CX = WX / CHUNK, CZ = WZ / CHUNK;
 
-const AIR = 0, GRASS = 1, DIRT = 2, STONE = 3, WATER = 4, LOG = 5, LEAVES = 6, SAND = 7;
-
+const AIR = 0, GRASS = 1, DIRT = 2, STONE = 3, WATER = 4, SAND = 5, WOOD = 6, LEAVES = 7;
 const world = new Uint8Array(WX * WY * WZ);
-const worldIndex = (x, y, z) => (y * WZ + z) * WX + x;
-const inside = (x, y, z) => x >= 0 && x < WX && y >= 0 && y < WY && z >= 0 && z < WZ;
+const idx = (x, y, z) => (y * WZ + z) * WX + x;
+function inside(x, y, z) { return x >= 0 && x < WX && y >= 0 && y < WY && z >= 0 && z < WZ; }
 function blockAt(x, y, z) {
   if (!inside(x, y, z)) return STONE;
-  return world[worldIndex(x, y, z)];
+  return world[idx(x, y, z)];
 }
 function putBlock(x, y, z, id) {
   if (!inside(x, y, z)) return;
-  world[worldIndex(x, y, z)] = id;
+  world[idx(x, y, z)] = id;
 }
-const isSolid = (id) => id !== AIR && id !== WATER;
+function isSolid(id) { return id !== AIR && id !== WATER; }
 
-// ---------------------------------------------------------------------------
-// A tiny value-noise generator.  Deterministic for a seed so every screenshot
-// and every reload builds the same island.
-// ---------------------------------------------------------------------------
-function hash2(x, y, salt) {
-  let h = x * 374761393 + y * 668265263 + salt * 1442695041;
-  h = (h ^ (h >> 13)) * 1274126177;
-  h = h ^ (h >> 16);
-  return (h >>> 0) / 4294967295;
-}
-function smooth(t) { return t * t * (3 - 2 * t); }
-function valueNoise(x, y, salt) {
-  const x0 = Math.floor(x), y0 = Math.floor(y);
-  const fx = smooth(x - x0), fy = smooth(y - y0);
-  const a = hash2(x0, y0, salt), b = hash2(x0 + 1, y0, salt);
-  const c = hash2(x0, y0 + 1, salt), d = hash2(x0 + 1, y0 + 1, salt);
-  return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
-}
-function fbm(x, y, salt) {
-  let sum = 0, amp = 0.5, freq = 1;
-  for (let i = 0; i < 4; i++) {
-    sum += valueNoise(x * freq, y * freq, salt + i * 31) * amp;
-    amp *= 0.5;
-    freq *= 2.03;
-  }
-  return sum / 0.9375;
-}
-// Small deterministic PRNG for scattering trees and painting textures.
-function makeRandom(seed) {
-  let s = (seed | 0) || 1;
-  return function random() {
-    s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
-    return ((s >>> 0) % 100000) / 100000;
+// ---- deterministic noise ----
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+const rng = mulberry32(SEED);
 
-// ---------------------------------------------------------------------------
-// Terrain: a radial island.  Beach sand near the waterline, grass inland,
-// dirt under the grass, stone underneath that, sea filling every low spot.
-// ---------------------------------------------------------------------------
-function generateWorld() {
-  world.fill(AIR);
-  const rng = makeRandom(SEED * 7919 + 13);
-  const centerX = WX / 2, centerZ = WZ / 2;
-
-  for (let x = 0; x < WX; x++) {
-    for (let z = 0; z < WZ; z++) {
-      const nx = (x - centerX) / (WX * 0.5);
-      const nz = (z - centerZ) / (WZ * 0.5);
-      const dist = Math.sqrt(nx * nx + nz * nz);
-      // Land mask: 1 in the middle, 0 out at sea, soft coastline between.
-      const land = Math.max(0, Math.min(1, (0.74 - dist) / 0.34));
-      const smoothLand = smooth(land);
-      const hills = fbm(x * 0.045, z * 0.045, SEED) * 2 - 1;
-      const detail = fbm(x * 0.13 + 40, z * 0.13 + 40, SEED + 5) * 2 - 1;
-      let h = SEA - 5 + smoothLand * (13 + hills * 9 + detail * 3);
-      // A small raised ridge on one side gives the island a readable silhouette.
-      const ridge = Math.exp(-Math.pow((x - centerX + 20) / 16, 2) - Math.pow((z - centerZ + 6) / 34, 2));
-      h += ridge * 8 * smoothLand;
-      let height = Math.floor(h);
-      height = Math.max(1, Math.min(WY - 12, height));
-      const beach = height <= SEA + 1;
-      for (let y = 0; y <= height; y++) {
-        let id = STONE;
-        if (y === height) id = beach ? SAND : GRASS;
-        else if (y >= height - 2) id = beach ? SAND : DIRT;
-        else if (y >= height - 5 && hash2(x, z, SEED + 9) > 0.7) id = DIRT;
-        putBlock(x, y, z, id);
-      }
-      for (let y = height + 1; y <= SEA; y++) putBlock(x, y, z, WATER);
-    }
+function hash2(x, z) {
+  let n = Math.sin(x * 127.1 + z * 311.7) * 43758.5453;
+  return n - Math.floor(n);
+}
+function smooth(t) { return t * t * (3 - 2 * t); }
+function valueNoise2(x, z) {
+  const ix = Math.floor(x), iz = Math.floor(z);
+  const fx = x - ix, fz = z - iz;
+  const a = hash2(ix, iz);
+  const b = hash2(ix + 1, iz);
+  const c = hash2(ix, iz + 1);
+  const d = hash2(ix + 1, iz + 1);
+  const u = smooth(fx), v = smooth(fz);
+  return a * (1 - u) * (1 - v) + b * u * (1 - v) + c * (1 - u) * v + d * u * v;
+}
+function fbm2(x, z) {
+  let v = 0, a = 0.5, f = 1;
+  for (let i = 0; i < 4; i++) {
+    v += a * valueNoise2(x * f, z * f);
+    a *= 0.5;
+    f *= 2;
   }
+  return v;
+}
 
-  // Trees: grass columns above the beach, spaced out, with a leafy crown.
-  const trunks = [];
-  for (let x = 3; x < WX - 3; x++) {
-    for (let z = 3; z < WZ - 3; z++) {
-      const top = surfaceY(x, z);
-      if (top <= SEA + 1) continue;
-      if (blockAt(x, top, z) !== GRASS) continue;
-      if (rng() > 0.022) continue;
-      let crowded = false;
-      for (const t of trunks) {
-        if (Math.abs(t[0] - x) < 4 && Math.abs(t[1] - z) < 4) { crowded = true; break; }
-      }
-      if (crowded) continue;
-      const trunkHeight = 4 + Math.floor(rng() * 3);
-      for (let i = 1; i <= trunkHeight; i++) putBlock(x, top + i, z, LOG);
-      const crown = top + trunkHeight;
-      for (let dx = -2; dx <= 2; dx++) {
-        for (let dz = -2; dz <= 2; dz++) {
-          for (let dy = -1; dy <= 2; dy++) {
-            const rr = dx * dx + dz * dz + (dy - 0.5) * (dy - 0.5) * 1.6;
-            if (rr > 5.6) continue;
-            if (dx === 0 && dz === 0 && dy <= 0) continue;
-            const px = x + dx, py = crown + dy, pz = z + dz;
-            if (inside(px, py, pz) && blockAt(px, py, pz) === AIR) putBlock(px, py, pz, LEAVES);
-          }
+// ---- world generation ----
+const R = 27;
+const center = WX / 2;
+for (let x = 0; x < WX; x++) {
+  for (let z = 0; z < WZ; z++) {
+    const dx = x - center + 0.5;
+    const dz = z - center + 0.5;
+    const dist = Math.sqrt(dx * dx + dz * dz);
+    const falloff = Math.max(0, 1 - (dist / R) * (dist / R));
+    const n = fbm2(x * 0.07, z * 0.07);
+    const h = Math.max(2, Math.min(WY - 5, Math.floor(SEA - 9 + 22 * falloff + (n * 2 - 1) * 6 * falloff)));
+    for (let y = 0; y < WY; y++) {
+      if (y <= h) {
+        if (y === h) {
+          if (h <= SEA + 1) putBlock(x, y, z, SAND);
+          else putBlock(x, y, z, GRASS);
+        } else if (y >= h - 2) {
+          putBlock(x, y, z, DIRT);
+        } else {
+          putBlock(x, y, z, STONE);
         }
+      } else if (y <= SEA - 1) {
+        putBlock(x, y, z, WATER);
       }
-      trunks.push([x, z]);
     }
-  }
-
-  // A couple of boulders for visual interest on the ridge.
-  for (let i = 0; i < 5; i++) {
-    const bx = 18 + Math.floor(rng() * 50);
-    const bz = 14 + Math.floor(rng() * 60);
-    const by = surfaceY(bx, bz);
-    if (by <= SEA || by < 0) continue;
-    putBlock(bx, by + 1, bz, STONE);
-    if (rng() > 0.4) putBlock(bx + 1, by + 1, bz, STONE);
-    if (rng() > 0.5) putBlock(bx, by + 2, bz, STONE);
   }
 }
-function surfaceY(x, z) {
+
+// trees, on a coarse grid so canopies do not swallow each other
+function surfaceAt(x, z) {
   for (let y = WY - 1; y >= 0; y--) {
     const id = blockAt(x, y, z);
-    if (id !== AIR && id !== WATER && id !== LEAVES) return y;
+    if (isSolid(id)) return y;
   }
   return -1;
 }
-
-generateWorld();
-
-// ---------------------------------------------------------------------------
-// Procedural texture array.  Nine 32x32 tiles, painted pixel by pixel.
-// ---------------------------------------------------------------------------
-const TILE_SIZE = 32;
-const TILE_COUNT = 9;
-const TEX = { GRASS_TOP: 0, GRASS_SIDE: 1, DIRT: 2, STONE: 3, SAND: 4, LOG_SIDE: 5, LOG_TOP: 6, LEAVES: 7, WATER: 8 };
-const atlasData = new Uint8Array(TILE_SIZE * TILE_SIZE * 4 * TILE_COUNT);
-
-function paintTile(tile, painter) {
-  for (let y = 0; y < TILE_SIZE; y++) {
-    for (let x = 0; x < TILE_SIZE; x++) {
-      const c = painter(x, y);
-      const p = ((tile * TILE_SIZE + y) * TILE_SIZE + x) * 4;
-      atlasData[p] = c[0]; atlasData[p + 1] = c[1]; atlasData[p + 2] = c[2]; atlasData[p + 3] = c.length > 3 ? c[3] : 255;
+function terrainTop(x, z) {
+  for (let y = WY - 1; y >= 0; y--) {
+    const id = blockAt(x, y, z);
+    if (id === GRASS || id === DIRT || id === STONE || id === SAND) return y;
+  }
+  return -1;
+}
+for (let gx = 4; gx < WX - 4; gx += 6) {
+  for (let gz = 4; gz < WZ - 4; gz += 6) {
+    const x = gx + Math.floor(rng() * 5);
+    const z = gz + Math.floor(rng() * 5);
+    if (rng() > 0.42) continue;
+    const top = surfaceAt(x, z);
+    if (top < SEA + 2 || blockAt(x, top, z) !== GRASS) continue;
+    const trunkH = 4 + Math.floor(rng() * 3);
+    for (let t = 1; t <= trunkH; t++) putBlock(x, top + t, z, WOOD);
+    const cy = top + trunkH;
+    const layers = [
+      { dy: -2, r: 2.3 },
+      { dy: -1, r: 2.6 },
+      { dy: 0, r: 2.0 },
+      { dy: 1, r: 1.2 },
+      { dy: 2, r: 0.4 },
+    ];
+    for (const layer of layers) {
+      for (let lx = -3; lx <= 3; lx++) {
+        for (let lz = -3; lz <= 3; lz++) {
+          if (lx * lx + lz * lz > layer.r * layer.r) continue;
+          const bx = x + lx, by = cy + layer.dy, bz = z + lz;
+          if (inside(bx, by, bz) && blockAt(bx, by, bz) === AIR) putBlock(bx, by, bz, LEAVES);
+        }
+      }
     }
   }
 }
-function grain(x, y, salt, amount) { return (hash2(x, y, salt) - 0.5) * amount; }
-function clampByte(v) { return Math.max(0, Math.min(255, Math.round(v))); }
-function edgeDarken(x, y, strength) {
-  const edge = Math.min(x, y, TILE_SIZE - 1 - x, TILE_SIZE - 1 - y);
-  return edge === 0 ? strength : edge === 1 ? strength * 0.55 : 0;
+
+// ---- chunks ----
+const chunks = [];
+for (let cx = 0; cx < CX; cx++) {
+  const row = [];
+  for (let cz = 0; cz < CZ; cz++) row.push({ cx, cz, solid: null, water: null });
+  chunks.push(row);
 }
 
-paintTile(TEX.GRASS_TOP, (x, y) => {
-  const n = grain(x, y, 11, 26);
-  const blade = hash2(x >> 1, y >> 1, 21) > 0.86 ? 12 : 0;
-  const d = edgeDarken(x, y, 18);
-  return [clampByte(96 + n + blade - d), clampByte(156 + n * 1.2 + blade - d), clampByte(56 + n * 0.5 - d)];
-});
-paintTile(TEX.GRASS_SIDE, (x, y) => {
-  const edge = 7 + Math.floor(hash2(x, 0, 31) * 4);
-  if (y < edge) {
-    const n = grain(x, y, 41, 22);
-    return [clampByte(92 + n), clampByte(150 + n * 1.2), clampByte(54 + n * 0.5)];
-  }
-  const n = grain(x, y, 51, 24);
-  const d = edgeDarken(x, y, 16);
-  return [clampByte(132 + n - d), clampByte(94 + n * 0.8 - d), clampByte(58 + n * 0.6 - d)];
-});
-paintTile(TEX.DIRT, (x, y) => {
-  const n = grain(x, y, 61, 30);
-  const speck = hash2(x, y, 71) > 0.88 ? -18 : 0;
-  const d = edgeDarken(x, y, 14);
-  return [clampByte(128 + n + speck - d), clampByte(92 + n * 0.8 + speck - d), clampByte(58 + n * 0.6 - d)];
-});
-paintTile(TEX.STONE, (x, y) => {
-  const n = grain(x, y, 81, 26);
-  const crack = hash2(x >> 2, y >> 2, 91) > 0.9 ? -22 : 0;
-  const d = edgeDarken(x, y, 18);
-  return [clampByte(124 + n + crack - d), clampByte(128 + n + crack - d), clampByte(134 + n + crack - d)];
-});
-paintTile(TEX.SAND, (x, y) => {
-  const n = grain(x, y, 101, 20);
-  const d = edgeDarken(x, y, 12);
-  return [clampByte(214 + n - d), clampByte(198 + n * 0.9 - d), clampByte(146 + n * 0.7 - d)];
-});
-paintTile(TEX.LOG_SIDE, (x, y) => {
-  const band = Math.sin(x * 1.7 + hash2(x, 0, 111) * 4) * 8;
-  const n = grain(x, y, 121, 20);
-  const d = edgeDarken(x, y, 20);
-  return [clampByte(106 + band + n - d), clampByte(72 + band * 0.7 + n - d), clampByte(40 + band * 0.4 + n - d)];
-});
-paintTile(TEX.LOG_TOP, (x, y) => {
-  const dx = x - 15.5, dy = y - 15.5;
-  const r = Math.sqrt(dx * dx + dy * dy);
-  const ring = Math.sin(r * 1.8) * 12;
-  const n = grain(x, y, 131, 14);
-  return [clampByte(168 + ring + n), clampByte(128 + ring + n), clampByte(76 + ring * 0.7 + n)];
-});
-paintTile(TEX.LEAVES, (x, y) => {
-  const n = grain(x, y, 141, 34);
-  const hole = hash2(x, y, 151) > 0.93 ? -30 : 0;
-  const d = edgeDarken(x, y, 20);
-  return [clampByte(58 + n + hole - d), clampByte(116 + n * 1.2 + hole - d), clampByte(42 + n * 0.7 - d)];
-});
-paintTile(TEX.WATER, (x, y) => {
-  const wave = Math.sin((x + y * 0.6) * 0.7) * 9 + Math.sin(y * 1.3) * 5;
-  const n = grain(x, y, 161, 12);
-  return [clampByte(48 + wave + n), clampByte(118 + wave + n), clampByte(160 + wave + n), 255];
-});
-
-function createTextureArray() {
-  const tex = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
-  gl.texImage3D(gl.TEXTURE_2D_ARRAY, 0, gl.RGBA8, TILE_SIZE, TILE_SIZE, TILE_COUNT, 0, gl.RGBA, gl.UNSIGNED_BYTE, atlasData);
-  gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.REPEAT);
-  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.REPEAT);
-  const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
-  if (aniso) gl.texParameterf(gl.TEXTURE_2D_ARRAY, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 4);
-  gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
-  return tex;
-}
-const textureArray = createTextureArray();
-
-// ---------------------------------------------------------------------------
-// Shader helpers
-// ---------------------------------------------------------------------------
-function compileShader(type, source) {
-  // #version has to be the very first line, so drop the newline the template adds.
-  const clean = source.replace(/^\s+/, '');
-  const sh = gl.createShader(type);
-  gl.shaderSource(sh, clean);
-  gl.compileShader(sh);
-  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-    const log = gl.getShaderInfoLog(sh);
-    console.error(log, source);
-    throw new Error('Shader compile failed: ' + log);
-  }
-  return sh;
-}
-function makeProgram(vsSource, fsSource) {
-  const prog = gl.createProgram();
-  gl.attachShader(prog, compileShader(gl.VERTEX_SHADER, vsSource));
-  gl.attachShader(prog, compileShader(gl.FRAGMENT_SHADER, fsSource));
-  gl.bindAttribLocation(prog, 0, 'aPos');
-  gl.bindAttribLocation(prog, 1, 'aUV');
-  gl.bindAttribLocation(prog, 2, 'aTile');
-  gl.bindAttribLocation(prog, 3, 'aLight');
-  gl.linkProgram(prog);
-  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-    throw new Error('Program link failed: ' + gl.getProgramInfoLog(prog));
-  }
-  return prog;
-}
-function uniformMap(prog, names) {
-  const map = {};
-  for (const n of names) map[n] = gl.getUniformLocation(prog, n);
-  return map;
-}
-
-// ---------------------------------------------------------------------------
-// Opaque / water terrain shader
-// ---------------------------------------------------------------------------
-const terrainProgram = makeProgram(`
-#version 300 es
-in vec3 aPos;
-in vec2 aUV;
-in float aTile;
-in float aLight;
-uniform mat4 uViewProj;
-uniform vec3 uCam;
-uniform float uTime;
-out vec2 vUV;
-flat out float vTile;
-out float vLight;
-out float vDist;
-void main() {
-  vec3 p = aPos;
-  if (aTile > 7.5) {
-    p.y += sin(p.x * 0.55 + p.z * 0.7 + uTime * 1.35) * 0.035 - 0.02;
-  }
-  vUV = aUV;
-  vTile = aTile;
-  vLight = aLight;
-  vDist = distance(p, uCam);
-  gl_Position = uViewProj * vec4(p, 1.0);
-}
-`, `
-#version 300 es
-precision highp float;
-uniform mediump sampler2DArray uTex;
-uniform vec3 uFogColor;
-uniform float uFogDensity;
-uniform float uAlpha;
-uniform float uUnderwater;
-in vec2 vUV;
-flat in float vTile;
-in float vLight;
-in float vDist;
-out vec4 outColor;
-void main() {
-  vec4 t = texture(uTex, vec3(vUV, vTile));
-  vec3 col = t.rgb * vLight;
-  if (vTile > 7.5) {
-    vec3 glow = mix(vec3(0.26, 0.62, 0.72), vec3(0.58, 0.90, 0.94), vLight);
-    col = mix(col, glow, uUnderwater > 0.5 ? 0.42 : 0.16);
-  }
-  float fog = clamp(1.0 - exp(-vDist * uFogDensity), 0.0, 0.93);
-  col = mix(col, uFogColor, fog);
-  float a = t.a * uAlpha;
-  if (a < 0.02) discard;
-  outColor = vec4(col, a);
-}
-`);
-const terrainU = uniformMap(terrainProgram, ['uViewProj', 'uCam', 'uTime', 'uTex', 'uFogColor', 'uFogDensity', 'uAlpha', 'uUnderwater']);
-
-// ---------------------------------------------------------------------------
-// Sky shader: a full-screen triangle that draws the gradient, sun and clouds.
-// ---------------------------------------------------------------------------
-const skyProgram = makeProgram(`
-#version 300 es
-out vec2 vNdc;
-void main() {
-  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
-  vNdc = p * 2.0 - 1.0;
-  gl_Position = vec4(vNdc, 0.0, 1.0);
-}
-`, `
-#version 300 es
-precision highp float;
-in vec2 vNdc;
-uniform vec3 uFwd;
-uniform vec3 uRight;
-uniform vec3 uUp;
-uniform float uTanHalf;
-uniform float uAspect;
-uniform float uTime;
-uniform float uUnderwater;
-out vec4 outColor;
-
-float h21(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float vn(vec2 p) {
-  vec2 i = floor(p), f = fract(p);
-  f = f * f * (3.0 - 2.0 * f);
-  return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x),
-             mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y);
-}
-float fbm2(vec2 p) {
-  float v = 0.0, a = 0.5;
-  for (int i = 0; i < 5; i++) { v += vn(p) * a; p *= 2.03; a *= 0.5; }
-  return v;
-}
-void main() {
-  vec3 dir = normalize(uFwd + uRight * vNdc.x * uTanHalf * uAspect + uUp * vNdc.y * uTanHalf);
-  float h = max(dir.y, 0.0);
-  vec3 zenith = vec3(0.17, 0.37, 0.72);
-  vec3 horizon = vec3(0.68, 0.82, 0.93);
-  vec3 col = mix(horizon, zenith, pow(h, 0.62));
-
-  vec3 sunDir = normalize(vec3(0.42, 0.60, -0.68));
-  float sd = max(dot(dir, sunDir), 0.0);
-  col += vec3(1.0, 0.86, 0.62) * pow(sd, 240.0) * 1.3;
-  col += vec3(1.0, 0.74, 0.42) * pow(sd, 9.0) * 0.20;
-
-  if (dir.y > 0.02) {
-    vec2 cp = dir.xz / (dir.y + 0.18) * 0.5;
-    cp += vec2(uTime * 0.005, uTime * 0.002);
-    float n = fbm2(cp * 1.9);
-    float mask = smoothstep(0.55, 0.74, n) * smoothstep(0.02, 0.20, dir.y);
-    vec3 cloudCol = mix(vec3(0.76, 0.82, 0.90), vec3(1.0), smoothstep(0.58, 0.9, n));
-    col = mix(col, cloudCol, mask * 0.85);
-  }
-
-  col = mix(vec3(0.70, 0.82, 0.92), col, smoothstep(-0.02, 0.16, dir.y));
-
-  if (uUnderwater > 0.5) {
-    vec3 deep = vec3(0.07, 0.27, 0.32);
-    float caust = fbm2(dir.xz * 7.0 + uTime * 0.08) * 0.12;
-    col = mix(deep + caust, vec3(0.24, 0.60, 0.64), smoothstep(-0.25, 0.6, dir.y));
-  }
-  outColor = vec4(col, 1.0);
-}
-`);
-const skyU = uniformMap(skyProgram, ['uFwd', 'uRight', 'uUp', 'uTanHalf', 'uAspect', 'uTime', 'uUnderwater']);
-
-// ---------------------------------------------------------------------------
-// Highlight shader for the block under the crosshair.
-// ---------------------------------------------------------------------------
-const lineProgram = makeProgram(`
-#version 300 es
-in vec3 aPos;
-uniform mat4 uViewProj;
-uniform vec3 uOffset;
-void main() {
-  gl_Position = uViewProj * vec4(aPos + uOffset, 1.0);
-}
-`, `
-#version 300 es
-precision highp float;
-uniform vec4 uColor;
-out vec4 outColor;
-void main() { outColor = uColor; }
-`);
-const lineU = uniformMap(lineProgram, ['uViewProj', 'uOffset', 'uColor']);
-const lineVao = gl.createVertexArray();
-{
-  const edges = [];
-  const corners = [[0,0,0],[1,0,0],[1,0,1],[0,0,1],[0,1,0],[1,1,0],[1,1,1],[0,1,1]];
-  const pairs = [[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
-  for (const [a, b] of pairs) edges.push(...corners[a], ...corners[b]);
-  gl.bindVertexArray(lineVao);
-  const vbo = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(edges), gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
-  gl.bindVertexArray(null);
-}
-
-// ---------------------------------------------------------------------------
-// Chunk meshing.  Only faces that touch air or water become triangles; each
-// vertex bakes in a light value from its face direction and neighbouring
-// blocks (ambient occlusion), so buried geometry costs nothing.
-// ---------------------------------------------------------------------------
-const FACES = [
-  { n: [ 1, 0, 0], shade: 0.80, verts: [[1,0,1],[1,0,0],[1,1,0],[1,1,1]] },
-  { n: [-1, 0, 0], shade: 0.80, verts: [[0,0,0],[0,0,1],[0,1,1],[0,1,0]] },
-  { n: [ 0, 1, 0], shade: 1.00, verts: [[0,1,1],[1,1,1],[1,1,0],[0,1,0]] },
-  { n: [ 0,-1, 0], shade: 0.52, verts: [[0,0,0],[1,0,0],[1,0,1],[0,0,1]] },
-  { n: [ 0, 0, 1], shade: 0.90, verts: [[0,0,1],[1,0,1],[1,1,1],[0,1,1]] },
-  { n: [ 0, 0,-1], shade: 0.90, verts: [[1,0,0],[0,0,0],[0,1,0],[1,1,0]] },
-];
-const FACE_UV = [[0, 1], [1, 1], [1, 0], [0, 0]];
-const AO_LEVELS = [0.50, 0.70, 0.86, 1.0];
-
-function tileFor(id, face) {
+function colorFor(id, ny) {
+  let c;
   switch (id) {
-    case GRASS: return face === 2 ? TEX.GRASS_TOP : face === 3 ? TEX.DIRT : TEX.GRASS_SIDE;
-    case DIRT: return TEX.DIRT;
-    case STONE: return TEX.STONE;
-    case SAND: return TEX.SAND;
-    case LOG: return (face === 2 || face === 3) ? TEX.LOG_TOP : TEX.LOG_SIDE;
-    case LEAVES: return TEX.LEAVES;
-    case WATER: return TEX.WATER;
-    default: return TEX.STONE;
+    case GRASS: c = [0.37, 0.76, 0.29]; break;
+    case DIRT: c = [0.47, 0.34, 0.20]; break;
+    case STONE: c = [0.55, 0.55, 0.58]; break;
+    case SAND: c = [0.84, 0.77, 0.54]; break;
+    case WOOD: c = [0.48, 0.32, 0.16]; break;
+    case LEAVES: c = [0.26, 0.64, 0.27]; break;
+    default: c = [1, 1, 1];
   }
-}
-const occludes = (id) => id !== AIR && id !== WATER;
-
-function vertexAO(x, y, z, face, corner) {
-  const n = FACES[face].n;
-  const axis = n[0] !== 0 ? 0 : n[1] !== 0 ? 1 : 2;
-  const t1 = (axis + 1) % 3, t2 = (axis + 2) % 3;
-  const b = [x + n[0], y + n[1], z + n[2]];
-  const su = corner[t1] * 2 - 1, sv = corner[t2] * 2 - 1;
-  const p1 = b.slice(); p1[t1] += su;
-  const p2 = b.slice(); p2[t2] += sv;
-  const p3 = p1.slice(); p3[t2] += sv;
-  const s1 = occludes(blockAt(p1[0], p1[1], p1[2])) ? 1 : 0;
-  const s2 = occludes(blockAt(p2[0], p2[1], p2[2])) ? 1 : 0;
-  const c = occludes(blockAt(p3[0], p3[1], p3[2])) ? 1 : 0;
-  if (s1 && s2) return 0;
-  return 3 - (s1 + s2 + c);
+  const shade = ny > 0.5 ? 1.0 : (ny < -0.5 ? 0.62 : 0.86);
+  return [c[0] * shade, c[1] * shade, c[2] * shade];
 }
 
-function pushFace(out, x, y, z, id, face, useAO) {
-  const f = FACES[face];
-  const tile = tileFor(id, face);
-  const ao = [0, 0, 0, 0];
-  for (let i = 0; i < 4; i++) ao[i] = useAO ? AO_LEVELS[vertexAO(x, y, z, face, f.verts[i])] : 1.0;
-  const order = [0, 1, 2, 0, 2, 3];
-  for (let k = 0; k < 6; k++) {
-    const i = order[k];
-    const v = f.verts[i];
-    out.push(x + v[0], y + v[1], z + v[2], FACE_UV[i][0], FACE_UV[i][1], tile, f.shade * ao[i]);
+const FACES = [
+  { n: [1, 0, 0], v: [[1,0,0],[1,1,0],[1,1,1],[1,0,1]] },
+  { n: [-1,0,0], v: [[0,0,1],[0,1,1],[0,1,0],[0,0,0]] },
+  { n: [0,1,0], v: [[0,1,0],[0,1,1],[1,1,1],[1,1,0]] },
+  { n: [0,-1,0], v: [[0,0,1],[0,0,0],[1,0,0],[1,0,1]] },
+  { n: [0,0,1], v: [[1,0,1],[1,1,1],[0,1,1],[0,0,1]] },
+  { n: [0,0,-1], v: [[0,0,0],[0,1,0],[1,1,0],[1,0,0]] },
+];
+
+// Indexed geometry, one batch per chunk and material.
+function rebuildChunk(cx, cz) {
+  const chunk = chunks[cx][cz];
+  // delete old
+  if (chunk.solid) {
+    gl.deleteBuffer(chunk.solid.pos); gl.deleteBuffer(chunk.solid.norm); gl.deleteBuffer(chunk.solid.col); gl.deleteBuffer(chunk.solid.idx); gl.deleteVertexArray(chunk.solid.vao);
   }
-}
-
-const chunks = new Array(CX * CZ);
-function chunkOf(x, z) {
-  return chunks[Math.floor(z / CHUNK) * CX + Math.floor(x / CHUNK)];
-}
-
-function uploadMesh(verts, previous) {
-  if (previous) {
-    if (previous.vao) gl.deleteVertexArray(previous.vao);
-    if (previous.vbo) gl.deleteBuffer(previous.vbo);
+  if (chunk.water) {
+    gl.deleteBuffer(chunk.water.pos); gl.deleteBuffer(chunk.water.norm); gl.deleteBuffer(chunk.water.col); gl.deleteBuffer(chunk.water.idx); gl.deleteVertexArray(chunk.water.vao);
   }
-  if (verts.length === 0) return { vao: null, vbo: null, count: 0 };
-  const vao = gl.createVertexArray();
-  gl.bindVertexArray(vao);
-  const vbo = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(verts), gl.STATIC_DRAW);
-  const stride = 7 * 4;
-  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, stride, 0);
-  gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, stride, 12);
-  gl.enableVertexAttribArray(2); gl.vertexAttribPointer(2, 1, gl.FLOAT, false, stride, 20);
-  gl.enableVertexAttribArray(3); gl.vertexAttribPointer(3, 1, gl.FLOAT, false, stride, 24);
-  gl.bindVertexArray(null);
-  return { vao, vbo, count: verts.length / 7 };
-}
-
-function buildChunk(cx, cz) {
-  const opaque = [], water = [];
+  const solidPos = [], solidNorm = [], solidCol = [], solidIdx = [];
+  const waterPos = [], waterNorm = [], waterCol = [], waterIdx = [];
+  let si = 0, wi = 0;
   const x0 = cx * CHUNK, z0 = cz * CHUNK;
   for (let x = x0; x < x0 + CHUNK; x++) {
-    for (let y = 0; y < WY; y++) {
-      for (let z = z0; z < z0 + CHUNK; z++) {
-        const id = world[worldIndex(x, y, z)];
+    for (let z = z0; z < z0 + CHUNK; z++) {
+      for (let y = 0; y < WY; y++) {
+        const id = blockAt(x, y, z);
         if (id === AIR) continue;
-        const liquid = id === WATER;
-        for (let f = 0; f < 6; f++) {
-          const n = FACES[f].n;
-          const nb = blockAt(x + n[0], y + n[1], z + n[2]);
-          if (liquid) {
-            if (nb === AIR) pushFace(water, x, y, z, id, f, false);
-          } else if (nb === AIR || nb === WATER) {
-            pushFace(opaque, x, y, z, id, f, true);
+        if (id === WATER) {
+          for (let fi = 0; fi < 6; fi++) {
+            const f = FACES[fi];
+            const nx = x + f.n[0], ny = y + f.n[1], nz = z + f.n[2];
+            if (!inside(nx, ny, nz)) continue;
+            if (blockAt(nx, ny, nz) !== AIR) continue;
+            const base = waterPos.length / 3;
+            for (let i = 0; i < 4; i++) {
+              const v = f.v[i];
+              waterPos.push(x + v[0], y + v[1], z + v[2]);
+              waterNorm.push(f.n[0], f.n[1], f.n[2]);
+                              const c = [0.20, 0.48, 0.80];
+              const shade = f.n[1] > 0.5 ? 1.0 : (f.n[1] < -0.5 ? 0.6 : 0.82);
+              waterCol.push(c[0]*shade, c[1]*shade, c[2]*shade);
+            }
+            waterIdx.push(base, base+1, base+2, base, base+2, base+3);
           }
-        }
-      }
-    }
-  }
-  const old = chunks[cz * CX + cx];
-  chunks[cz * CX + cx] = {
-    cx, cz,
-    opaque: uploadMesh(opaque, old ? old.opaque : null),
-    water: uploadMesh(water, old ? old.water : null),
-  };
-}
-
-function buildAllChunks() {
-  for (let cz = 0; cz < CZ; cz++) for (let cx = 0; cx < CX; cx++) buildChunk(cx, cz);
-}
-function rebuildAround(x, z) {
-  const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
-  for (let dz = -1; dz <= 1; dz++) {
-    for (let dx = -1; dx <= 1; dx++) {
-      const nx = cx + dx, nz = cz + dz;
-      if (nx >= 0 && nx < CX && nz >= 0 && nz < CZ) buildChunk(nx, nz);
-    }
-  }
-}
-buildAllChunks();
-
-// ---------------------------------------------------------------------------
-// Small matrix helpers (column-major, as WebGL wants them).
-// ---------------------------------------------------------------------------
-function perspective(fovY, aspect, near, far) {
-  const f = 1 / Math.tan(fovY / 2);
-  const m = new Float32Array(16);
-  m[0] = f / aspect;
-  m[5] = f;
-  m[10] = (far + near) / (near - far);
-  m[11] = -1;
-  m[14] = (2 * far * near) / (near - far);
-  return m;
-}
-function mul4(a, b) {
-  const out = new Float32Array(16);
-  for (let c = 0; c < 4; c++) {
-    for (let r = 0; r < 4; r++) {
-      out[c * 4 + r] =
-        a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
-    }
-  }
-  return out;
-}
-function basisFrom(yaw, pitch) {
-  const cp = Math.cos(pitch), sp = Math.sin(pitch);
-  const cy = Math.cos(yaw), sy = Math.sin(yaw);
-  const fwd = [-sy * cp, sp, -cy * cp];
-  const right = [cy, 0, -sy];
-  const up = [
-    right[1] * fwd[2] - right[2] * fwd[1],
-    right[2] * fwd[0] - right[0] * fwd[2],
-    right[0] * fwd[1] - right[1] * fwd[0],
-  ];
-  return { fwd, right, up };
-}
-function viewMatrix(eye, basis) {
-  const { fwd, right, up } = basis;
-  const m = new Float32Array(16);
-  m[0] = right[0]; m[4] = right[1]; m[8] = right[2];
-  m[12] = -(right[0] * eye[0] + right[1] * eye[1] + right[2] * eye[2]);
-  m[1] = up[0]; m[5] = up[1]; m[9] = up[2];
-  m[13] = -(up[0] * eye[0] + up[1] * eye[1] + up[2] * eye[2]);
-  m[2] = -fwd[0]; m[6] = -fwd[1]; m[10] = -fwd[2];
-  m[14] = fwd[0] * eye[0] + fwd[1] * eye[1] + fwd[2] * eye[2];
-  m[15] = 1;
-  return m;
-}
-
-// ---------------------------------------------------------------------------
-// Player state, camera and the block the crosshair is on.
-// ---------------------------------------------------------------------------
-const EYE_HEIGHT = 1.62;
-const PLAYER_R = 0.3;
-const PLAYER_H = 1.78;
-const player = {
-  pos: [WX / 2 + 0.5, SEA + 8, WZ / 2 + 0.5],
-  vel: [0, 0, 0],
-  yaw: Math.PI * 0.25,
-  pitch: -0.1,
-  onGround: false,
-};
-let edits = 0;
-let paused = false;
-let started = false;
-
-function findSpawn() {
-  let best = null;
-  for (let r = 0; r < 40 && !best; r++) {
-    for (let dz = -r; dz <= r && !best; dz++) {
-      for (let dx = -r; dx <= r && !best; dx++) {
-        if (Math.max(Math.abs(dx), Math.abs(dz)) !== r) continue;
-        const x = Math.floor(WX / 2 + dx), z = Math.floor(WZ / 2 + dz);
-        const y = surfaceY(x, z);
-        if (y > SEA + 1 && blockAt(x, y, z) === GRASS) best = [x, y + 1, z];
-      }
-    }
-  }
-  if (!best) best = [WX / 2, SEA + 3, WZ / 2];
-  return best;
-}
-function respawn() {
-  const s = findSpawn();
-  player.pos = [s[0] + 0.5, s[1] + 0.01, s[2] + 0.5];
-  player.vel = [0, 0, 0];
-  player.onGround = false;
-}
-respawn();
-
-function eyePosition() {
-  return [player.pos[0], player.pos[1] + EYE_HEIGHT, player.pos[2]];
-}
-function eyeInWater() {
-  const e = eyePosition();
-  return blockAt(Math.floor(e[0]), Math.floor(e[1]), Math.floor(e[2])) === WATER;
-}
-
-// Axis-separated AABB collision against the block grid.
-function moveAxis(axis, delta) {
-  if (delta === 0) return;
-  const p = player.pos;
-  p[axis] += delta;
-  const eps = 1e-5;
-  const x0 = Math.floor(p[0] - PLAYER_R + eps), x1 = Math.floor(p[0] + PLAYER_R - eps);
-  const y0 = Math.floor(p[1] + eps), y1 = Math.floor(p[1] + PLAYER_H - eps);
-  const z0 = Math.floor(p[2] - PLAYER_R + eps), z1 = Math.floor(p[2] + PLAYER_R - eps);
-  for (let y = y0; y <= y1; y++) {
-    for (let x = x0; x <= x1; x++) {
-      for (let z = z0; z <= z1; z++) {
-        if (!isSolid(blockAt(x, y, z))) continue;
-        if (axis === 0) {
-          p[0] = delta > 0 ? x - PLAYER_R - 1e-4 : x + 1 + PLAYER_R + 1e-4;
-          player.vel[0] = 0;
-        } else if (axis === 1) {
-          if (delta > 0) {
-            p[1] = y - PLAYER_H - 1e-4;
-          } else {
-            p[1] = y + 1;
-            player.onGround = true;
-          }
-          player.vel[1] = 0;
         } else {
-          p[2] = delta > 0 ? z - PLAYER_R - 1e-4 : z + 1 + PLAYER_R + 1e-4;
-          player.vel[2] = 0;
+          for (let fi = 0; fi < 6; fi++) {
+            const f = FACES[fi];
+            const nx = x + f.n[0], ny = y + f.n[1], nz = z + f.n[2];
+            let nb = AIR;
+            if (inside(nx, ny, nz)) nb = blockAt(nx, ny, nz); else nb = STONE;
+            if (isSolid(nb)) continue;
+            const base = solidPos.length / 3;
+            const c = colorFor(id, f.n[1]);
+            for (let i = 0; i < 4; i++) {
+              const v = f.v[i];
+              solidPos.push(x + v[0], y + v[1], z + v[2]);
+              solidNorm.push(f.n[0], f.n[1], f.n[2]);
+              solidCol.push(c[0], c[1], c[2]);
+            }
+            solidIdx.push(base, base+1, base+2, base, base+2, base+3);
+          }
         }
-        return;
       }
     }
   }
+
+  function upload(pos, norm, col, idxArr) {
+    if (pos.length === 0) return null;
+    const vao = gl.createVertexArray();
+    gl.bindVertexArray(vao);
+    const pBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, pBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(pos), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 0, 0);
+    const nBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, nBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(norm), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+    const cBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, cBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(col), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 0, 0);
+    const iBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, iBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(idxArr), gl.STATIC_DRAW);
+    gl.bindVertexArray(null);
+    return { vao, pos: pBuf, norm: nBuf, col: cBuf, idx: iBuf, count: idxArr.length };
+  }
+
+  chunk.solid = upload(solidPos, solidNorm, solidCol, solidIdx);
+  chunk.water = upload(waterPos, waterNorm, waterCol, waterIdx);
 }
 
-function updatePlayer(dt) {
-  const eye = eyePosition();
-  const eyeBlock = blockAt(Math.floor(eye[0]), Math.floor(eye[1]), Math.floor(eye[2]));
-  const feetBlock = blockAt(Math.floor(player.pos[0]), Math.floor(player.pos[1] + 0.15), Math.floor(player.pos[2]));
-  const swimming = eyeBlock === WATER || feetBlock === WATER;
+function rebuildAll() {
+  for (let cx = 0; cx < CX; cx++)
+    for (let cz = 0; cz < CZ; cz++)
+      rebuildChunk(cx, cz);
+}
+rebuildAll();
 
-  let ix = 0, iz = 0;
-  if (keys['KeyW']) iz += 1;
-  if (keys['KeyS']) iz -= 1;
-  if (keys['KeyA']) ix -= 1;
-  if (keys['KeyD']) ix += 1;
-  const mag = Math.hypot(ix, iz);
-  if (mag > 0) { ix /= mag; iz /= mag; }
-
-  const sprint = keys['ShiftLeft'] || keys['ShiftRight'];
-  const speed = swimming ? 3.2 : sprint ? 7.4 : 4.7;
-  const sy = Math.sin(player.yaw), cy = Math.cos(player.yaw);
-  // forward = (-sin yaw, -cos yaw); right = (cos yaw, -sin yaw)
-  const targetX = (-sy * iz + cy * ix) * speed;
-  const targetZ = (-cy * iz - sy * ix) * speed;
-  const responsiveness = player.onGround ? 16 : swimming ? 7 : 6;
-  const k = 1 - Math.exp(-responsiveness * dt);
-  player.vel[0] += (targetX - player.vel[0]) * k;
-  player.vel[2] += (targetZ - player.vel[2]) * k;
-
-  if (keys['Space']) {
-    if (swimming) player.vel[1] = 4.1;
-    else if (player.onGround) { player.vel[1] = 8.6; player.onGround = false; }
+// ---- shaders ----
+function compile(type, src) {
+  const s = gl.createShader(type);
+  gl.shaderSource(s, src);
+  gl.compileShader(s);
+  if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+    console.error(gl.getShaderInfoLog(s));
+    throw new Error('shader compile');
   }
-
-  if (swimming) {
-    player.vel[1] += -7.5 * dt;
-    player.vel[1] *= Math.exp(-1.8 * dt);
-    player.vel[1] = Math.max(player.vel[1], -5);
-  } else {
-    player.vel[1] -= 26 * dt;
-    player.vel[1] = Math.max(player.vel[1], -48);
+  return s;
+}
+function link(vs, fs) {
+  const p = gl.createProgram();
+  gl.attachShader(p, vs); gl.attachShader(p, fs);
+  gl.bindAttribLocation(p, 0, 'aPos');
+  gl.bindAttribLocation(p, 1, 'aNormal');
+  gl.bindAttribLocation(p, 2, 'aColor');
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+    console.error(gl.getProgramInfoLog(p));
+    throw new Error('link');
   }
-
-  const mx = player.vel[0] * dt, my = player.vel[1] * dt, mz = player.vel[2] * dt;
-  const steps = Math.max(1, Math.ceil(Math.max(Math.abs(mx), Math.abs(my), Math.abs(mz)) / 0.2));
-  player.onGround = false;
-  for (let s = 0; s < steps; s++) {
-    moveAxis(1, my / steps);
-    moveAxis(0, mx / steps);
-    moveAxis(2, mz / steps);
-  }
-  if (player.pos[1] < -12) respawn();
+  return p;
 }
 
-// ---------------------------------------------------------------------------
-// Voxel DDA raycast, six blocks of reach.  Water is transparent to the ray.
-// ---------------------------------------------------------------------------
-function raycast(maxDistance) {
-  const eye = eyePosition();
-  const cp = Math.cos(player.pitch), sp = Math.sin(player.pitch);
-  const dir = [-Math.sin(player.yaw) * cp, sp, -Math.cos(player.yaw) * cp];
-  let x = Math.floor(eye[0]), y = Math.floor(eye[1]), z = Math.floor(eye[2]);
-  const stepX = Math.sign(dir[0]), stepY = Math.sign(dir[1]), stepZ = Math.sign(dir[2]);
-  const tDeltaX = stepX === 0 ? Infinity : Math.abs(1 / dir[0]);
-  const tDeltaY = stepY === 0 ? Infinity : Math.abs(1 / dir[1]);
-  const tDeltaZ = stepZ === 0 ? Infinity : Math.abs(1 / dir[2]);
-  let tMaxX = stepX === 0 ? Infinity : stepX > 0 ? (x + 1 - eye[0]) / dir[0] : (eye[0] - x) / -dir[0];
-  let tMaxY = stepY === 0 ? Infinity : stepY > 0 ? (y + 1 - eye[1]) / dir[1] : (eye[1] - y) / -dir[1];
-  let tMaxZ = stepZ === 0 ? Infinity : stepZ > 0 ? (z + 1 - eye[2]) / dir[2] : (eye[2] - z) / -dir[2];
-  let normal = [0, 0, 0];
-  let t = 0;
-  while (t <= maxDistance) {
+const solidVS = `#version 300 es
+precision highp float;
+in vec3 aPos; in vec3 aNormal; in vec3 aColor;
+uniform mat4 uProj; uniform mat4 uView;
+out vec3 vPos; out vec3 vNorm; out vec3 vCol;
+void main(){ vPos=aPos; vNorm=aNormal; vCol=aColor; gl_Position=uProj*uView*vec4(aPos,1.0); }`;
+const solidFS = `#version 300 es
+precision highp float;
+in vec3 vPos; in vec3 vNorm; in vec3 vCol;
+uniform vec3 uLightDir; uniform vec3 uCam; uniform vec3 uFog; uniform float uFogStart; uniform float uFogEnd; uniform float uUnder; uniform float uTime;
+out vec4 outColor;
+void main(){
+  float d=max(dot(normalize(vNorm),normalize(uLightDir)),0.0);
+  float light=0.32+0.68*d;
+  vec3 c=vCol*light;
+  float grain=fract(sin(dot(floor(vPos),vec3(12.9898,78.233,37.719)))*43758.5453);
+  c*=0.97+0.06*grain;
+  if (uUnder>0.5){
+    float caustic=sin(vPos.x*1.3+uTime*0.8)*sin(vPos.z*1.1-uTime*0.6);
+    c*=0.92+0.16*caustic;
+    c=mix(c,c*vec3(0.55,0.95,1.0),0.35);
+  }
+  float dist=length(vPos-uCam);
+  float fog=smoothstep(uFogStart,uFogEnd,dist);
+  outColor=vec4(mix(c,uFog,fog),1.0);
+}`;
+const waterVS = solidVS;
+const waterFS = `#version 300 es
+precision highp float;
+in vec3 vPos; in vec3 vNorm; in vec3 vCol;
+uniform vec3 uLightDir; uniform vec3 uCam; uniform vec3 uFog; uniform float uFogStart; uniform float uFogEnd; uniform float uTime; uniform float uUnder;
+out vec4 outColor;
+void main(){
+  float d=max(dot(normalize(vNorm),normalize(uLightDir)),0.0);
+  float light=0.35+0.65*d;
+  vec3 c=vCol*light;
+  float w=sin(vPos.x*0.8+uTime*1.7)*sin(vPos.z*0.8+uTime*1.2);
+  c+=vec3(0.05,0.09,0.10)*w;
+  float alpha=0.70+0.06*w;
+  if (uUnder>0.5){
+    c=mix(c,vec3(0.58,0.90,0.96),0.62)+vec3(0.07,0.11,0.10)*w;
+    alpha=0.74;
+  }
+  float dist=length(vPos-uCam);
+  float fog=smoothstep(uFogStart,uFogEnd,dist);
+  vec3 col=mix(c,uFog,fog);
+  outColor=vec4(col,alpha);
+}`;
+const skyVS = `#version 300 es
+precision highp float;
+in vec2 aPos;
+out vec2 vUv;
+void main(){ vUv=aPos; gl_Position=vec4(aPos,0.999,1.0); }`;
+const skyFS = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform vec3 uCamRight; uniform vec3 uCamUp; uniform vec3 uCamFwd;
+uniform float uTan; uniform float uAspect;
+uniform vec3 uSunDir; uniform vec3 uSkyTop; uniform vec3 uSkyHoriz; uniform float uUnderwater;
+out vec4 outColor;
+void main(){
+  vec3 dir=normalize(uCamRight*(vUv.x*uTan*uAspect)+uCamUp*(vUv.y*uTan)+uCamFwd);
+  float h=dir.y;
+  vec3 sky=mix(uSkyHoriz,uSkyTop,smoothstep(-0.1,0.6,h));
+  float sun=pow(max(dot(dir,normalize(uSunDir)),0.0),256.0);
+  sky += vec3(1.0,0.9,0.7)*sun*1.6;
+  if (uUnderwater>0.5){
+    sky=mix(vec3(0.05,0.25,0.35),sky,0.35);
+  }
+  outColor=vec4(sky,1.0);
+}`;
+
+const solidProg = link(compile(gl.VERTEX_SHADER, solidVS), compile(gl.FRAGMENT_SHADER, solidFS));
+const waterProg = link(compile(gl.VERTEX_SHADER, waterVS), compile(gl.FRAGMENT_SHADER, waterFS));
+const skyProg = link(compile(gl.VERTEX_SHADER, skyVS), compile(gl.FRAGMENT_SHADER, skyFS));
+
+// sky quad
+const skyVAO = gl.createVertexArray();
+gl.bindVertexArray(skyVAO);
+const skyBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, skyBuf);
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0);
+gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+gl.bindVertexArray(null);
+
+// ---- math helpers ----
+function sub(a,b){return [a[0]-b[0],a[1]-b[1],a[2]-b[2]];}
+function dot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+function cross(a,b){return [a[1]*b[2]-a[2]*b[1], a[2]*b[0]-a[0]*b[2], a[0]*b[1]-a[1]*b[0]];}
+function norm(v){const l=Math.hypot(v[0],v[1],v[2])||1;return [v[0]/l,v[1]/l,v[2]/l];}
+function clamp(v,a,b){return Math.max(a,Math.min(b,v));}
+
+function mat4Perspective(fovy, aspect, near, far) {
+  const f = 1 / Math.tan(fovy / 2);
+  const nf = 1 / (near - far);
+  const m = new Float32Array(16);
+  m[0]=f/aspect; m[5]=f; m[10]=(far+near)*nf; m[11]=-1; m[14]=2*far*near*nf;
+  return m;
+}
+function lookAt(eye, target, up) {
+  const z = norm(sub(eye, target));
+  const x = norm(cross(up, z));
+  const y = cross(z, x);
+  const m = new Float32Array(16);
+  m[0]=x[0]; m[4]=x[1]; m[8]=x[2]; m[12]=-dot(x,eye);
+  m[1]=y[0]; m[5]=y[1]; m[9]=y[2]; m[13]=-dot(y,eye);
+  m[2]=z[0]; m[6]=z[1]; m[10]=z[2]; m[14]=-dot(z,eye);
+  m[15]=1;
+  return m;
+}
+
+// ---- player ----
+let px = WX / 2 + 0.5, py = SEA + 4, pz = WZ / 2 + 0.5;
+// set spawn height
+{
+  let top = SEA;
+  for (let y = WY - 1; y >= 0; y--) {
+    if (blockAt(Math.floor(px), y, Math.floor(pz)) !== AIR) { top = y; break; }
+  }
+  py = top + 2.5;
+}
+let yaw = 0.8, pitch = -0.25;
+let vx = 0, vy = 0, vz = 0;
+let onGround = false;
+const keys = {};
+let locked = false;
+let selected = 0;
+const BLOCKS = [
+  { id: GRASS, name: 'Grass', color: '#5bbd48' },
+  { id: DIRT, name: 'Dirt', color: '#7a5a3a' },
+  { id: STONE, name: 'Stone', color: '#8a8a90' },
+  { id: SAND, name: 'Sand', color: '#d4c48a' },
+  { id: WOOD, name: 'Wood', color: '#7a5230' },
+];
+
+const overlay = document.getElementById('titleOverlay');
+const playBtn = document.getElementById('playBtn');
+const hud = document.getElementById('hud');
+const hotbar = document.getElementById('hotbar');
+const underwaterEl = document.getElementById('underwater');
+
+function buildHotbar() {
+  hotbar.innerHTML = '';
+  BLOCKS.forEach((b, i) => {
+    const slot = document.createElement('div');
+    slot.className = 'slot' + (i === selected ? ' sel' : '');
+    const sw = document.createElement('div');
+    sw.className = 'swatch';
+    sw.style.background = b.color;
+    slot.appendChild(sw);
+    const label = document.createElement('div');
+    label.textContent = (i + 1);
+    slot.appendChild(label);
+    hotbar.appendChild(slot);
+  });
+}
+buildHotbar();
+
+playBtn.addEventListener('click', () => {
+  overlay.classList.add('hidden');
+  document.body.classList.remove('menu');
+  canvas.requestPointerLock();
+});
+
+canvas.addEventListener('click', () => {
+  if (overlay.classList.contains('hidden')) {
+    if (!locked) canvas.requestPointerLock();
+  }
+});
+
+document.addEventListener('pointerlockchange', () => {
+  locked = document.pointerLockElement === canvas;
+});
+
+document.addEventListener('mousemove', (e) => {
+  if (!locked) return;
+  yaw += e.movementX * 0.0022;
+  pitch -= e.movementY * 0.0022;
+  pitch = clamp(pitch, -1.45, 1.45);
+});
+
+document.addEventListener('keydown', (e) => {
+  keys[e.code] = true;
+  if (e.code === 'Space') e.preventDefault();
+  if (e.code === 'Digit1') { selected = 0; buildHotbar(); }
+  if (e.code === 'Digit2') { selected = 1; buildHotbar(); }
+  if (e.code === 'Digit3') { selected = 2; buildHotbar(); }
+  if (e.code === 'Digit4') { selected = 3; buildHotbar(); }
+  if (e.code === 'Digit5') { selected = 4; buildHotbar(); }
+  if (e.code === 'Escape' && locked) document.exitPointerLock();
+});
+document.addEventListener('keyup', (e) => { keys[e.code] = false; });
+
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('mousedown', (e) => {
+  if (e.button === 0) breakBlock();
+  if (e.button === 2) placeBlock();
+});
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  selected = (selected + (e.deltaY > 0 ? 1 : -1) + BLOCKS.length) % BLOCKS.length;
+  buildHotbar();
+});
+
+function forwardVec() {
+  return [Math.sin(yaw) * Math.cos(pitch), Math.sin(pitch), Math.cos(yaw) * Math.cos(pitch)];
+}
+function rightVec() { return [Math.cos(yaw), 0, -Math.sin(yaw)]; }
+
+function collides(px, py, pz) {
+  const minx = Math.floor(px - 0.28), maxx = Math.floor(px + 0.28);
+  const miny = Math.floor(py), maxy = Math.floor(py + 1.72);
+  const minz = Math.floor(pz - 0.28), maxz = Math.floor(pz + 0.28);
+  for (let x = minx; x <= maxx; x++)
+    for (let y = miny; y <= maxy; y++)
+      for (let z = minz; z <= maxz; z++) {
+        if (isSolid(blockAt(x, y, z))) return true;
+      }
+  return false;
+}
+
+function playerOverlapsBlock(bx, by, bz) {
+  const px0 = px - 0.28, px1 = px + 0.28;
+  const py0 = py, py1 = py + 1.72;
+  const pz0 = pz - 0.28, pz1 = pz + 0.28;
+  return !(px1 <= bx || px0 >= bx + 1 || py1 <= by || py0 >= by + 1 || pz1 <= bz || pz0 >= bz + 1);
+}
+
+function raycast() {
+  const origin = [px, py + 1.5, pz];
+  const dir = forwardVec();
+  let x = Math.floor(origin[0]), y = Math.floor(origin[1]), z = Math.floor(origin[2]);
+  const stepX = dir[0] > 0 ? 1 : -1;
+  const stepY = dir[1] > 0 ? 1 : -1;
+  const stepZ = dir[2] > 0 ? 1 : -1;
+  const tDeltaX = dir[0] !== 0 ? Math.abs(1 / dir[0]) : Infinity;
+  const tDeltaY = dir[1] !== 0 ? Math.abs(1 / dir[1]) : Infinity;
+  const tDeltaZ = dir[2] !== 0 ? Math.abs(1 / dir[2]) : Infinity;
+  let tMaxX = dir[0] > 0 ? (x + 1 - origin[0]) / dir[0] : (origin[0] - x) / -dir[0];
+  let tMaxY = dir[1] > 0 ? (y + 1 - origin[1]) / dir[1] : (origin[1] - y) / -dir[1];
+  let tMaxZ = dir[2] > 0 ? (z + 1 - origin[2]) / dir[2] : (origin[2] - z) / -dir[2];
+  if (dir[0] === 0) tMaxX = Infinity;
+  if (dir[1] === 0) tMaxY = Infinity;
+  if (dir[2] === 0) tMaxZ = Infinity;
+  let nx = 0, ny = 0, nz = 0;
+  let dist = 0;
+  const maxDist = 6.5;
+  // skip starting cell if solid? assume air
+  for (let i = 0; i < 200; i++) {
+    if (dist > maxDist) break;
     const id = blockAt(x, y, z);
-    if (id !== AIR && id !== WATER) return { x, y, z, id, normal };
-    if (tMaxX < tMaxY && tMaxX < tMaxZ) {
-      x += stepX; t = tMaxX; tMaxX += tDeltaX; normal = [-stepX, 0, 0];
-    } else if (tMaxY < tMaxZ) {
-      y += stepY; t = tMaxY; tMaxY += tDeltaY; normal = [0, -stepY, 0];
-    } else {
-      z += stepZ; t = tMaxZ; tMaxZ += tDeltaZ; normal = [0, 0, -stepZ];
+    if (isSolid(id)) {
+      return { x, y, z, nx, ny, nz, dist };
     }
+    if (tMaxX < tMaxY && tMaxX < tMaxZ) {
+      x += stepX; tMaxX += tDeltaX; dist = tMaxX; nx = -stepX; ny = 0; nz = 0;
+    } else if (tMaxY < tMaxZ) {
+      y += stepY; tMaxY += tDeltaY; dist = tMaxY; nx = 0; ny = -stepY; nz = 0;
+    } else {
+      z += stepZ; tMaxZ += tDeltaZ; dist = tMaxZ; nx = 0; ny = 0; nz = -stepZ;
+    }
+    if (!inside(x, y, z)) break;
   }
   return null;
 }
 
-function blockOverlapsPlayer(x, y, z) {
-  const p = player.pos;
-  return x + 1 > p[0] - PLAYER_R && x < p[0] + PLAYER_R &&
-         y + 1 > p[1] && y < p[1] + PLAYER_H &&
-         z + 1 > p[2] - PLAYER_R && z < p[2] + PLAYER_R;
-}
-
-const BLOCKS = [
-  { id: GRASS, name: 'Grass', swatch: 'linear-gradient(#7dbb44 0 34%, #8a6a45 34%)' },
-  { id: DIRT, name: 'Dirt', swatch: '#8a6a45' },
-  { id: STONE, name: 'Stone', swatch: '#8a8f98' },
-  { id: SAND, name: 'Sand', swatch: '#d8c894' },
-  { id: LOG, name: 'Wood', swatch: 'linear-gradient(90deg,#6d4a26,#9c6f3c 45%,#6d4a26)' },
-];
-let selected = 0;
-
-const hotbarEl = document.getElementById('hotbar');
-const hudEl = document.getElementById('hud');
-const overlayEl = document.getElementById('titleOverlay');
-const crosshairEl = document.getElementById('crosshair');
-const underwaterEl = document.getElementById('underwater');
-const playBtn = document.getElementById('playBtn');
-
-BLOCKS.forEach((b, i) => {
-  const slot = document.createElement('div');
-  slot.className = 'slot';
-  slot.innerHTML = '<div class="swatch" style="background:' + b.swatch + '"></div>' + (i + 1) + ' ' + b.name;
-  slot.addEventListener('click', () => { selected = i; refreshHotbar(); });
-  hotbarEl.appendChild(slot);
-});
-function refreshHotbar() {
-  [...hotbarEl.children].forEach((el, i) => el.classList.toggle('sel', i === selected));
-}
-refreshHotbar();
-
 function breakBlock() {
-  const hit = raycast(6.0);
-  if (!hit || hit.id === WATER) return;
-  putBlock(hit.x, hit.y, hit.z, AIR);
-  rebuildAround(hit.x, hit.z);
-  edits++;
-}
-function placeBlock() {
-  const hit = raycast(6.0);
+  const hit = raycast();
   if (!hit) return;
-  const x = hit.x + hit.normal[0], y = hit.y + hit.normal[1], z = hit.z + hit.normal[2];
-  const there = blockAt(x, y, z);
-  if (there !== AIR && there !== WATER) return;
-  if (blockOverlapsPlayer(x, y, z)) return;
-  putBlock(x, y, z, BLOCKS[selected].id);
-  rebuildAround(x, z);
-  edits++;
+  putBlock(hit.x, hit.y, hit.z, AIR);
+  rebuildAll();
 }
 
-const keys = Object.create(null);
-window.addEventListener('keydown', (e) => {
-  keys[e.code] = true;
-  if (e.code.startsWith('Digit')) {
-    const n = parseInt(e.code.slice(5), 10);
-    if (n >= 1 && n <= BLOCKS.length) { selected = n - 1; refreshHotbar(); }
+function placeBlock() {
+  const hit = raycast();
+  if (!hit) return;
+  const tx = hit.x + hit.nx;
+  const ty = hit.y + hit.ny;
+  const tz = hit.z + hit.nz;
+  if (!inside(tx, ty, tz)) return;
+  if (blockAt(tx, ty, tz) !== AIR) return;
+  if (playerOverlapsBlock(tx, ty, tz)) return;
+  putBlock(tx, ty, tz, BLOCKS[selected].id);
+  rebuildAll();
+}
+
+// ---- shot setups ----
+function findWaterCell() {
+  const cx = WX / 2, cz = WZ / 2;
+  let best = null;
+  for (let r = R - 6; r < R + 16; r += 1) {
+    for (let a = 0; a < 64; a++) {
+      const ang = (a / 64) * Math.PI * 2;
+      const x = Math.floor(cx + Math.cos(ang) * r);
+      const z = Math.floor(cz + Math.sin(ang) * r);
+      if (!inside(x, SEA - 5, z)) continue;
+      if (blockAt(x, SEA, z) !== AIR) continue;
+      if (blockAt(x, SEA - 1, z) !== WATER) continue;
+      if (blockAt(x, SEA - 5, z) !== WATER) continue;
+      const score = Math.abs(r - (R + 9));
+      if (!best || score < best.score) best = { x, z, score };
+    }
   }
-  if (e.code === 'Space') e.preventDefault();
-});
-window.addEventListener('keyup', (e) => { keys[e.code] = false; });
-window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
-
-window.addEventListener('contextmenu', (e) => e.preventDefault());
-window.addEventListener('mousedown', (e) => {
-  if (document.pointerLockElement !== canvasEl) return;
-  if (e.button === 0) breakBlock();
-  if (e.button === 2) placeBlock();
-});
-window.addEventListener('mousemove', (e) => {
-  if (document.pointerLockElement !== canvasEl) return;
-  player.yaw -= e.movementX * 0.0022;
-  player.pitch -= e.movementY * 0.0022;
-  const lim = Math.PI / 2 - 0.02;
-  player.pitch = Math.max(-lim, Math.min(lim, player.pitch));
-});
-window.addEventListener('wheel', (e) => {
-  if (document.pointerLockElement !== canvasEl) return;
-  selected = (selected + (e.deltaY > 0 ? 1 : -1) + BLOCKS.length) % BLOCKS.length;
-  refreshHotbar();
-}, { passive: true });
-
-function startPlay() {
-  started = true;
-  paused = false;
-  overlayEl.classList.add('hidden');
-  crosshairEl.style.display = 'block';
-  if (!SHOT && canvasEl.requestPointerLock) canvasEl.requestPointerLock();
+  return best ? [best.x + 0.5, best.z + 0.5] : null;
 }
-playBtn.addEventListener('click', (e) => { e.stopPropagation(); startPlay(); });
-canvasEl.addEventListener('click', () => {
-  if (!started && !SHOT) startPlay();
-});
-document.addEventListener('pointerlockchange', () => {
-  if (SHOT) return;
-  const locked = document.pointerLockElement === canvasEl;
-  if (!locked && started) {
-    paused = true;
-    overlayEl.classList.remove('hidden');
-    playBtn.textContent = 'RESUME';
-    for (const k in keys) keys[k] = false;
+
+if (SHOT === 'break') {
+  overlay.classList.add('hidden');
+  document.body.classList.remove('menu');
+  // a grassy clearing near the middle of the island, cleared of trees, with a fresh pit
+  let cx = Math.floor(WX / 2), cz = Math.floor(WZ / 2), top = terrainTop(cx, cz);
+  let bestScore = -Infinity;
+  for (let r = 3; r < 12; r++) {
+    for (let a = 0; a < 48; a++) {
+      const ang = (a / 48) * Math.PI * 2;
+      const x = Math.floor(WX / 2 + Math.cos(ang) * r);
+      const z = Math.floor(WZ / 2 + Math.sin(ang) * r);
+      const y = terrainTop(x, z);
+      if (y < SEA + 4) continue;
+      if (blockAt(x, y, z) !== GRASS) continue;
+      const score = y - Math.abs(r - 8) * 2;
+      if (score > bestScore) { bestScore = score; cx = x; cz = z; top = y; }
+    }
   }
-  if (locked) { paused = false; overlayEl.classList.add('hidden'); }
-});
+  for (let dx = -5; dx <= 5; dx++)
+    for (let dz = -5; dz <= 5; dz++) {
+      for (let y = WY - 1; y > SEA; y--) {
+        const id = blockAt(cx + dx, y, cz + dz);
+        if (id === WOOD || id === LEAVES) putBlock(cx + dx, y, cz + dz, AIR);
+      }
+      const h = terrainTop(cx + dx, cz + dz);
+      if (h > top + 1) for (let y = top + 1; y <= h; y++) putBlock(cx + dx, y, cz + dz, AIR);
+    }
+  for (let dx = -1; dx <= 1; dx++)
+    for (let dz = -1; dz <= 1; dz++)
+      for (let dy = 0; dy < 3; dy++) {
+        const x = cx + dx, z = cz + dz, y = top - dy;
+        if (inside(x, y, z)) putBlock(x, y, z, AIR);
+      }
+  rebuildAll();
+  px = cx + 1.6; pz = cz + 6.2; py = top + 4.2;
+  const target = [cx, top - 1.7, cz];
+  const d = sub(target, [px, py + 1.5, pz]);
+  yaw = Math.atan2(d[0], d[2]);
+  pitch = Math.atan2(d[1], Math.hypot(d[0], d[2]));
+} else if (SHOT === 'underwater') {
+  overlay.classList.add('hidden');
+  document.body.classList.remove('menu');
+  const w = findWaterCell();
+  if (w) {
+    px = w[0]; pz = w[1];
+    const floorY = surfaceAt(Math.floor(px), Math.floor(pz));
+    py = Math.max(floorY + 1.2, SEA - 4.2);
+    if (py + 1.5 > SEA - 1) py = SEA - 3.0;
+    yaw = Math.atan2(WX / 2 - px, WZ / 2 - pz);
+    pitch = 0.3;
+  }
+} else if (SHOT === 'title') {
+  document.body.classList.add('menu');
+  px = WX / 2; pz = WZ / 2 + 36;
+  py = SEA + 13;
+  const d = sub([WX / 2 + 3, py + 1, WZ / 2 + 8], [px, py + 1.5, pz]);
+  yaw = Math.atan2(d[0], d[2]);
+  pitch = Math.atan2(d[1], Math.hypot(d[0], d[2]));
+}
 
-// ---------------------------------------------------------------------------
-// Drawing
-// ---------------------------------------------------------------------------
-const FOV = Math.PI / 3;
-const TAN_HALF = Math.tan(FOV / 2);
+// ---- render ----
+let last = performance.now();
+let frames = 0;
 
-function resizeCanvas() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
-  const w = Math.max(1, Math.floor(window.innerWidth * dpr));
-  const h = Math.max(1, Math.floor(window.innerHeight * dpr));
-  if (canvasEl.width !== w || canvasEl.height !== h) {
-    canvasEl.width = w;
-    canvasEl.height = h;
+function update(dt) {
+  if (FREEZE) return;
+  if (overlay.classList.contains('hidden')) {
+    const speed = keys['ShiftLeft'] || keys['ShiftRight'] ? 9 : 5;
+    const f = forwardVec();
+    const r = rightVec();
+    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    let mx = 0, mz = 0;
+    if (keys['KeyW']) { mx += fx; mz += fz; }
+    if (keys['KeyS']) { mx -= fx; mz -= fz; }
+    if (keys['KeyA']) { mx -= r[0]; mz -= r[2]; }
+    if (keys['KeyD']) { mx += r[0]; mz += r[2]; }
+    const ml = Math.hypot(mx, mz) || 1;
+    if (ml > 1) { mx /= ml; mz /= ml; }
+    vx = mx * speed;
+    vz = mz * speed;
+    const inWater = blockAt(Math.floor(px), Math.floor(py + 0.8), Math.floor(pz)) === WATER || blockAt(Math.floor(px), Math.floor(py), Math.floor(pz)) === WATER;
+    const gravity = inWater ? -5 : -18;
+    if (keys['Space']) {
+      if (inWater) vy = 3.2;
+      else if (onGround) { vy = 7.2; onGround = false; }
+    }
+    vy += gravity * dt;
+    // move X
+    let nx = px + vx * dt;
+    if (!collides(nx, py, pz)) px = nx; else vx = 0;
+    // move Z
+    let nz = pz + vz * dt;
+    if (!collides(px, py, nz)) pz = nz; else vz = 0;
+    // move Y
+    let ny = py + vy * dt;
+    if (collides(px, ny, pz)) {
+      if (vy < 0) onGround = true;
+      vy = 0;
+    } else {
+      py = ny; onGround = false;
+    }
   }
 }
 
-let lastHud = '';
-function updateHud() {
-  const p = player.pos;
-  const text = '<b>SKYBLOCK</b><br><span style="opacity:.7">x ' + Math.floor(p[0]) +
-    ' &middot; y ' + Math.floor(p[1]) + ' &middot; z ' + Math.floor(p[2]) +
-    ' &middot; ' + edits + ' blocks changed</span>';
-  if (text !== lastHud) { hudEl.innerHTML = text; lastHud = text; }
+function resize() {
+  const dpr = 1;
+  canvas.width = Math.floor(window.innerWidth * dpr);
+  canvas.height = Math.floor(window.innerHeight * dpr);
+  gl.viewport(0, 0, canvas.width, canvas.height);
 }
+window.addEventListener('resize', resize);
+resize();
 
-function render(time) {
-  resizeCanvas();
-  const w = canvasEl.width, h = canvasEl.height;
-  const eye = eyePosition();
-  const basis = basisFrom(player.yaw, player.pitch);
-  const aspect = w / h;
-  const proj = perspective(FOV, aspect, 0.08, 300);
-  const view = viewMatrix(eye, basis);
-  const vp = mul4(proj, view);
-  const submerged = eyeInWater();
-  const fogColor = submerged ? [0.16, 0.44, 0.46] : [0.70, 0.82, 0.92];
-  const fogDensity = submerged ? 0.075 : 0.012;
+function render() {
+  const now = performance.now();
+  const dt = Math.min((now - last) / 1000, 0.05);
+  last = now;
+  if (SHOT !== 'title' && SHOT !== 'break' && SHOT !== 'underwater') {
+    // normal
+  }
+  update(dt);
 
-  gl.viewport(0, 0, w, h);
+  const aspect = canvas.width / canvas.height;
+  const p = mat4Perspective(Math.PI / 3, aspect, 0.1, 400);
+  const fwd = forwardVec();
+  const tgt = [px + fwd[0], py + 1.5 + fwd[1], pz + fwd[2]];
+  const eye = [px, py + 1.5, pz];
+  const view = lookAt(eye, tgt, [0, 1, 0]);
+  const right = rightVec();
+  const up = norm(cross(right, fwd));
+
+  const inWater = blockAt(Math.floor(px), Math.floor(py + 1.5), Math.floor(pz)) === WATER;
+  if (inWater) underwaterEl.classList.add('show'); else underwaterEl.classList.remove('show');
+
+  const fogColor = inWater ? [0.10, 0.36, 0.42] : [0.62, 0.72, 0.82];
+  const fogStart = inWater ? 4 : 34;
+  const fogEnd = inWater ? 30 : 95;
+  const sunDir = [0.6, 0.7, 0.3];
+  const lightDir = sunDir;
+
   gl.clearColor(fogColor[0], fogColor[1], fogColor[2], 1);
   gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-
-  // -- sky -----------------------------------------------------------------
-  gl.disable(gl.DEPTH_TEST);
-  gl.depthMask(false);
-  gl.disable(gl.CULL_FACE);
-  gl.useProgram(skyProgram);
-  gl.uniform3fv(skyU.uFwd, basis.fwd);
-  gl.uniform3fv(skyU.uRight, basis.right);
-  gl.uniform3fv(skyU.uUp, basis.up);
-  gl.uniform1f(skyU.uTanHalf, TAN_HALF);
-  gl.uniform1f(skyU.uAspect, aspect);
-  gl.uniform1f(skyU.uTime, time);
-  gl.uniform1f(skyU.uUnderwater, submerged ? 1 : 0);
-  gl.drawArrays(gl.TRIANGLES, 0, 3);
-
   gl.enable(gl.DEPTH_TEST);
-  gl.depthFunc(gl.LESS);
-  gl.depthMask(true);
-  gl.enable(gl.CULL_FACE);
-  gl.cullFace(gl.BACK);
 
-  // -- solid terrain -------------------------------------------------------
-  gl.useProgram(terrainProgram);
-  gl.activeTexture(gl.TEXTURE0);
-  gl.bindTexture(gl.TEXTURE_2D_ARRAY, textureArray);
-  gl.uniform1i(terrainU.uTex, 0);
-  gl.uniformMatrix4fv(terrainU.uViewProj, false, vp);
-  gl.uniform3fv(terrainU.uCam, eye);
-  gl.uniform1f(terrainU.uTime, time);
-  gl.uniform3fv(terrainU.uFogColor, fogColor);
-  gl.uniform1f(terrainU.uFogDensity, fogDensity);
-  gl.uniform1f(terrainU.uAlpha, 1);
-  gl.uniform1f(terrainU.uUnderwater, submerged ? 1 : 0);
-  gl.disable(gl.BLEND);
-  for (const chunk of chunks) {
-    if (!chunk || !chunk.opaque.count) continue;
-    gl.bindVertexArray(chunk.opaque.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, chunk.opaque.count);
+  // sky
+  gl.useProgram(skyProg);
+  gl.uniform3fv(gl.getUniformLocation(skyProg, 'uCamRight'), right);
+  gl.uniform3fv(gl.getUniformLocation(skyProg, 'uCamUp'), up);
+  gl.uniform3fv(gl.getUniformLocation(skyProg, 'uCamFwd'), fwd);
+  gl.uniform1f(gl.getUniformLocation(skyProg, 'uTan'), Math.tan(Math.PI / 6));
+  gl.uniform1f(gl.getUniformLocation(skyProg, 'uAspect'), aspect);
+  gl.uniform3fv(gl.getUniformLocation(skyProg, 'uSunDir'), sunDir);
+  gl.uniform3fv(gl.getUniformLocation(skyProg, 'uSkyTop'), [0.35, 0.55, 0.9]);
+  gl.uniform3fv(gl.getUniformLocation(skyProg, 'uSkyHoriz'), [0.75, 0.82, 0.92]);
+  gl.uniform1f(gl.getUniformLocation(skyProg, 'uUnderwater'), inWater ? 1 : 0);
+  gl.bindVertexArray(skyVAO);
+  gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+  // solid
+  gl.useProgram(solidProg);
+  gl.uniformMatrix4fv(gl.getUniformLocation(solidProg, 'uProj'), false, p);
+  gl.uniformMatrix4fv(gl.getUniformLocation(solidProg, 'uView'), false, view);
+  gl.uniform3fv(gl.getUniformLocation(solidProg, 'uLightDir'), lightDir);
+  gl.uniform3fv(gl.getUniformLocation(solidProg, 'uCam'), eye);
+  gl.uniform3fv(gl.getUniformLocation(solidProg, 'uFog'), fogColor);
+  gl.uniform1f(gl.getUniformLocation(solidProg, 'uFogStart'), fogStart);
+  gl.uniform1f(gl.getUniformLocation(solidProg, 'uFogEnd'), fogEnd);
+  gl.uniform1f(gl.getUniformLocation(solidProg, 'uUnder'), inWater ? 1 : 0);
+  gl.uniform1f(gl.getUniformLocation(solidProg, 'uTime'), now / 1000);
+  for (let cx = 0; cx < CX; cx++) {
+    for (let cz = 0; cz < CZ; cz++) {
+      const g = chunks[cx][cz].solid;
+      if (!g) continue;
+      gl.bindVertexArray(g.vao);
+      gl.drawElements(gl.TRIANGLES, g.count, gl.UNSIGNED_INT, 0);
+    }
   }
 
-  // -- crosshair block outline --------------------------------------------
-  const target = raycast(6.0);
-  if (target) {
-    gl.useProgram(lineProgram);
-    gl.uniformMatrix4fv(lineU.uViewProj, false, vp);
-    gl.uniform3f(lineU.uOffset, target.x - 0.004, target.y - 0.004, target.z - 0.004);
-    gl.uniform4f(lineU.uColor, 0.03, 0.05, 0.07, 0.85);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.depthMask(false);
-    gl.bindVertexArray(lineVao);
-    gl.drawArrays(gl.LINES, 0, 24);
-    gl.depthMask(true);
-    gl.disable(gl.BLEND);
-  }
-
-  // -- translucent sea -----------------------------------------------------
-  gl.useProgram(terrainProgram);
-  gl.uniform1f(terrainU.uAlpha, 0.62);
+  // water
   gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
   gl.depthMask(false);
-  gl.disable(gl.CULL_FACE);
-  for (const chunk of chunks) {
-    if (!chunk || !chunk.water.count) continue;
-    gl.bindVertexArray(chunk.water.vao);
-    gl.drawArrays(gl.TRIANGLES, 0, chunk.water.count);
+  gl.useProgram(waterProg);
+  gl.uniformMatrix4fv(gl.getUniformLocation(waterProg, 'uProj'), false, p);
+  gl.uniformMatrix4fv(gl.getUniformLocation(waterProg, 'uView'), false, view);
+  gl.uniform3fv(gl.getUniformLocation(waterProg, 'uLightDir'), lightDir);
+  gl.uniform3fv(gl.getUniformLocation(waterProg, 'uCam'), eye);
+  gl.uniform3fv(gl.getUniformLocation(waterProg, 'uFog'), fogColor);
+  gl.uniform1f(gl.getUniformLocation(waterProg, 'uFogStart'), fogStart);
+  gl.uniform1f(gl.getUniformLocation(waterProg, 'uFogEnd'), fogEnd);
+  gl.uniform1f(gl.getUniformLocation(waterProg, 'uTime'), now / 1000);
+  gl.uniform1f(gl.getUniformLocation(waterProg, 'uUnder'), inWater ? 1 : 0);
+  for (let cx = 0; cx < CX; cx++) {
+    for (let cz = 0; cz < CZ; cz++) {
+      const g = chunks[cx][cz].water;
+      if (!g) continue;
+      gl.bindVertexArray(g.vao);
+      gl.drawElements(gl.TRIANGLES, g.count, gl.UNSIGNED_INT, 0);
+    }
   }
   gl.depthMask(true);
   gl.disable(gl.BLEND);
-  gl.enable(gl.CULL_FACE);
 
-  underwaterEl.classList.toggle('show', submerged);
-  updateHud();
-}
-
-// ---------------------------------------------------------------------------
-// Staged scenes used by the screenshots.  They are also handy for checking
-// the renderer without touching a mouse.
-// ---------------------------------------------------------------------------
-function setEye(x, y, z, tx, ty, tz) {
-  player.pos = [x, y - EYE_HEIGHT, z];
-  player.vel = [0, 0, 0];
-  const dx = tx - x, dy = ty - y, dz = tz - z;
-  player.yaw = Math.atan2(-dx, -dz);
-  player.pitch = Math.atan2(dy, Math.hypot(dx, dz));
-}
-function stageShot() {
-  if (!SHOT) return;
-  overlayEl.classList.toggle('hidden', SHOT !== 'title');
-  crosshairEl.style.display = SHOT === 'title' ? 'none' : 'block';
-  hotbarEl.style.display = SHOT === 'title' ? 'none' : 'flex';
-  hudEl.style.display = SHOT === 'title' ? 'none' : 'block';
-  playBtn.textContent = 'CLICK TO PLAY';
-
-  if (SHOT === 'title') {
-    setEye(WX / 2 - 40, 38, WZ / 2 + 48, WX / 2 + 4, 25, WZ / 2 - 2);
-    player.pitch = -0.12;
-  } else if (SHOT === 'breaking') {
-    const s = findSpawn();
-    const gy = s[1];
-    player.yaw = 0.55;
-    const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw);
-    const rx = Math.cos(player.yaw), rz = -Math.sin(player.yaw);
-    const touched = [];
-    // A stepped quarry pit, three blocks wide and three deep.
-    for (let i = 3; i <= 7; i++) {
-      for (let side = -1; side <= 1; side++) {
-        const px = Math.floor(s[0] + fx * i + rx * side);
-        const pz = Math.floor(s[2] + fz * i + rz * side);
-        const top = surfaceY(px, pz);
-        if (top < 0) continue;
-        for (let d = 0; d < 3; d++) putBlock(px, top - d, pz, AIR);
-        touched.push([px, pz]);
-      }
-    }
-    // Turn the far lip into a stone terrace with a grass cap, so the scene
-    // reads as built as well as dug.
-    for (let side = -1; side <= 1; side++) {
-      const px = Math.floor(s[0] + fx * 8 + rx * side);
-      const pz = Math.floor(s[2] + fz * 8 + rz * side);
-      const top = surfaceY(px, pz);
-      if (top < 0) continue;
-      for (let k = 1; k <= 2; k++) putBlock(px, top + k, pz, STONE);
-      putBlock(px, top + 3, pz, GRASS);
-      touched.push([px, pz]);
-    }
-    if (touched.length) buildAllChunks();
-    edits = 14;
-    selected = 2;
-    refreshHotbar();
-    // Hover slightly back and above the lip so the pit and the horizon both read.
-    const ex = s[0] + 0.5 - fx * 3.5, ez = s[2] + 0.5 - fz * 3.5;
-    const ey = gy + 3.1;
-    player.pos = [ex, ey - EYE_HEIGHT, ez];
-    const lx = s[0] + 0.5 + fx * 5.5, lz = s[2] + 0.5 + fz * 5.5;
-    const ly = gy - 1.2;
-    player.yaw = Math.atan2(-(lx - ex), -(lz - ez));
-    player.pitch = Math.atan2(ly - ey, Math.hypot(lx - ex, lz - ez));
-  } else if (SHOT === 'underwater') {
-    let spot = null;
-    for (let r = 50; r <= 60 && !spot; r++) {
-      for (let a = 0; a < 64 && !spot; a++) {
-        const ang = (a / 64) * Math.PI * 2;
-        const x = Math.floor(WX / 2 + Math.cos(ang) * r);
-        const z = Math.floor(WZ / 2 + Math.sin(ang) * r);
-        if (blockAt(x, SEA - 2, z) === WATER && blockAt(x, SEA - 5, z) === WATER && surfaceY(x, z) < SEA - 3) {
-          spot = [x, z];
-        }
-      }
-    }
-    if (!spot) spot = [WX / 2 + 52, WZ / 2];
-    setEye(spot[0] + 0.5, SEA - 0.8, spot[1] + 0.5, WX / 2, SEA + 10, WZ / 2);
-    player.pitch = Math.max(player.pitch, 0.10);
+  hud.textContent = BLOCKS[selected].name;
+  if (params.get('debug')) {
+    document.title = JSON.stringify({ px: +px.toFixed(2), py: +py.toFixed(2), pz: +pz.toFixed(2), yaw: +yaw.toFixed(2), pitch: +pitch.toFixed(2), inWater, eye: blockAt(Math.floor(px), Math.floor(py + 1.5), Math.floor(pz)), feet: blockAt(Math.floor(px), Math.floor(py), Math.floor(pz)) });
   }
+  frames++;
+  if (frames === 2) window.__ready = true;
 }
-stageShot();
 
-window.__app = {
-  player, world, chunks, blockAt, putBlock, raycast, breakBlock, placeBlock,
-  setEye, rebuildAround, get selected() { return selected; },
-  set selected(v) { selected = v; refreshHotbar(); },
-};
-
-// ---------------------------------------------------------------------------
-// Main loop
-// ---------------------------------------------------------------------------
-if (!SHOT) {
-  crosshairEl.style.display = 'none';
-  hotbarEl.style.display = 'none';
-  hudEl.style.display = 'none';
-}
-function startPlayShows() {
-  crosshairEl.style.display = 'block';
-  hotbarEl.style.display = 'flex';
-  hudEl.style.display = 'block';
-}
-playBtn.addEventListener('click', startPlayShows);
-canvasEl.addEventListener('click', startPlayShows);
-
-let clock = SHOT === 'title' ? 9 : SHOT ? 16 : 0;
-let previous = 0;
-let frameCount = 0;
-
-function loop(now) {
-  const dt = previous ? Math.min(0.05, (now - previous) / 1000) : 1 / 60;
-  previous = now;
-  if (!SHOT) {
-    clock += dt;
-    if (!paused && started) updatePlayer(dt);
-  }
-  render(clock);
-  frameCount++;
-  if (SHOT && frameCount >= 4 && !window.__shotReady) window.__shotReady = true;
+function loop() {
+  render();
   requestAnimationFrame(loop);
 }
-requestAnimationFrame(loop);
+window.__ready = false;
+loop();
 </script>
 </body>
 </html>

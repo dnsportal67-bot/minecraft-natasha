@@ -33,16 +33,16 @@ build, swim, repeat.
 
 ## Under the hood
 
-- **The world** is a 128 × 64 × 128 grid of one-byte cells with the sea at height 20. A
+- **The world** is an 80 × 48 × 80 grid of one-byte cells with the sea at height 18. A
   value-noise heightmap raises the island; trees are seeded deterministically on grass that
   sits above the waterline.
 - **Meshing** splits that grid into 16 × 16 chunks. A chunk bakes only the faces that touch
   air or water, each vertex carrying ambient occlusion, so buried geometry is never drawn.
   An edit re-meshes the chunk it touched plus its neighbours.
-- **Drawing** samples a 32 × 32 texture array whose tiles are painted in JavaScript. Solid
-  geometry goes first, translucent water second, and behind both sits a procedural sky with a
-  sun, drifting clouds and distance fog; the fog turns murky green while the camera is
-  submerged.
+- **Drawing** shades every face by its normal, adds a whisper of per-block grain and
+  tints submerged geometry with slow caustics. Solid geometry goes first, translucent water
+  second, and behind both sits a procedural sky gradient with a sun and distance fog; the fog
+  turns murky green-blue while the camera is submerged.
 - **Movement** is an AABB against the block grid, with gravity, jumping, step-up onto low
   ledges and buoyancy while swimming.
 - **Picking** casts a voxel DDA ray from the eye, reaching 6.5 blocks, and reports which face
@@ -55,6 +55,10 @@ build, swim, repeat.
 - `main.ts` — the hand-in script. It copies `game/` and `screenshots/` into the output
   directory (`MAKEFUN_OUTPUT_DIR`, or `/output` by default) and writes `dossier.json` there
   with `buildDossier` from `vendor/makefun-game.ts`.
+
+## Changelog
+
+- 2026-11-29 — Rewrote the game and the hand-in entrypoint from scratch: a new island generator with hills, beaches and oaks, wave-tinted water with underwater caustics, and a reworked title screen.
 
 ## Licence
 
