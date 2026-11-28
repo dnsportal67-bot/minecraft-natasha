@@ -585,6 +585,8 @@
 
   uniform vec3 uRight, uUp, uFwd, uSunDir;
   uniform float uTanHalf, uAspect, uTime;
+  uniform vec3 uSkyTop, uSkyLow, uSunColor;
+  uniform float uCloudLit;
 
   float hash21(vec2 p){
     p = fract(p * vec2(123.34, 456.21));
@@ -609,20 +611,22 @@
   void main(){
     vec3 dir = normalize(uFwd + uRight * (vNdc.x * uAspect * uTanHalf) + uUp * (vNdc.y * uTanHalf));
 
-    vec3 zenith  = vec3(0.175, 0.435, 0.795);
-    vec3 horizon = vec3(0.735, 0.855, 0.960);
+    // The palette comes from the day-night cycle: the sun sinks below the horizon and the
+    // sky's two stops, the sun's colour and the clouds' brightness all follow it.
+    vec3 zenith  = uSkyTop;
+    vec3 horizon = uSkyLow;
     float up = clamp(dir.y, -1.0, 1.0);
     float t = pow(clamp(up, 0.0, 1.0), 0.52);
     vec3 col = mix(horizon, zenith, t);
     if (up < 0.0){
-      col = mix(horizon, vec3(0.545, 0.705, 0.855), clamp(-up * 2.6, 0.0, 1.0));
+      col = mix(horizon, mix(horizon, zenith, 0.55), clamp(-up * 2.6, 0.0, 1.0));
     }
 
     float sd = max(dot(dir, uSunDir), 0.0);
-    col += vec3(1.0, 0.87, 0.62) * pow(sd, 220.0) * 0.55;
-    col += vec3(0.98, 0.97, 0.90) * smoothstep(0.99935, 0.99975, sd) * 1.15;
+    col += uSunColor * pow(sd, 220.0) * 0.55;
+    col += uSunColor * smoothstep(0.99935, 0.99975, sd) * 1.15;
     float horizonSun = pow(max(dot(normalize(vec3(dir.x, 0.0, dir.z)), normalize(vec3(uSunDir.x, 0.0, uSunDir.z))), 0.0), 6.0);
-    col += vec3(1.0, 0.86, 0.68) * horizonSun * (1.0 - t) * 0.07;
+    col += uSunColor * horizonSun * (1.0 - t) * 0.07;
 
     if (up > 0.015){
       vec2 p = dir.xz / (up + 0.16) * 1.8;
@@ -631,6 +635,7 @@
       float mask = smoothstep(0.515, 0.695, n);
       float fade = smoothstep(0.02, 0.24, up);
       vec3 cloudCol = mix(vec3(0.775, 0.835, 0.915), vec3(1.0, 0.995, 0.975), smoothstep(0.54, 0.86, n));
+      cloudCol = mix(uSkyTop, cloudCol, uCloudLit);
       col = mix(col, cloudCol, mask * fade * 0.92);
     }
 
@@ -667,6 +672,7 @@
   uniform sampler2DArray uTex;
   uniform vec3 uCamPos;
   uniform vec3 uFogColor;
+  uniform vec3 uDaylight;
   uniform float uFogNear, uFogFar, uAlpha, uWater, uTime;
 
   void main(){
@@ -677,7 +683,7 @@
     vec4 texel = texture(uTex, vec3(uv, vLayer));
 
     vec3 tint = mix(vec3(0.52, 0.60, 0.78), vec3(1.07, 1.025, 0.925), clamp(vLight, 0.0, 1.0));
-    vec3 col = texel.rgb * tint;
+    vec3 col = texel.rgb * tint * uDaylight;
 
     if (uWater > 0.5){
       float shimmer = sin(vWorld.x * 1.7 + uTime * 1.35) * sin(vWorld.z * 1.25 - uTime * 1.05);
@@ -744,6 +750,7 @@
     viewProj: gl.getUniformLocation(chunkProg, "uViewProj"),
     camPos: gl.getUniformLocation(chunkProg, "uCamPos"),
     fogColor: gl.getUniformLocation(chunkProg, "uFogColor"),
+    daylight: gl.getUniformLocation(chunkProg, "uDaylight"),
     fogNear: gl.getUniformLocation(chunkProg, "uFogNear"),
     fogFar: gl.getUniformLocation(chunkProg, "uFogFar"),
     alpha: gl.getUniformLocation(chunkProg, "uAlpha"),
@@ -758,7 +765,11 @@
     sun: gl.getUniformLocation(skyProg, "uSunDir"),
     tanHalf: gl.getUniformLocation(skyProg, "uTanHalf"),
     aspect: gl.getUniformLocation(skyProg, "uAspect"),
-    time: gl.getUniformLocation(skyProg, "uTime")
+    time: gl.getUniformLocation(skyProg, "uTime"),
+    skyTop: gl.getUniformLocation(skyProg, "uSkyTop"),
+    skyLow: gl.getUniformLocation(skyProg, "uSkyLow"),
+    sunColor: gl.getUniformLocation(skyProg, "uSunColor"),
+    cloudLit: gl.getUniformLocation(skyProg, "uCloudLit")
   };
   const lineU = {
     viewProj: gl.getUniformLocation(lineProg, "uViewProj"),
@@ -1346,14 +1357,62 @@
   /* ---------------------------------------------------------------------
      Render
      --------------------------------------------------------------------- */
-  const SUN_DIR = (function () {
-    const v = [-0.42, 0.58, 0.70];
-    const l = Math.hypot(v[0], v[1], v[2]);
-    return [v[0] / l, v[1] / l, v[2] / l];
-  })();
+  // A day-night cycle: over DAY_SECONDS the sun arcs around the island and back under it, and
+  // the sky's two colour stops, the sun's glow, the clouds' brightness, the fog and the light
+  // falling on blocks all follow its height. At night the palette turns blue-black with a faint
+  // moonlit floor so the island stays readable.
+  const DAY_SECONDS = 240;
+  const skyState = {
+    dir: new Float32Array([0, 1, 0]),
+    top: new Float32Array(3),
+    low: new Float32Array(3),
+    sunColor: new Float32Array(3),
+    daylight: new Float32Array(3),
+    day: 1,
+    cloudLit: 1
+  };
+  const DAY_TOP = [0.175, 0.435, 0.795];
+  const DAY_LOW = [0.735, 0.855, 0.960];
+  const NIGHT_TOP = [0.024, 0.042, 0.105];
+  const NIGHT_LOW = [0.062, 0.085, 0.160];
+  const DUSK_TOP = [0.255, 0.190, 0.395];
+  const DUSK_LOW = [0.965, 0.520, 0.300];
 
-  const fogNormal = new Float32Array([0.735, 0.855, 0.960]);
-  const fogUnder = new Float32Array([0.075, 0.275, 0.395]);
+  const mix3 = (out, a, b, t) => {
+    for (let i = 0; i < 3; i++) out[i] = a[i] + (b[i] - a[i]) * t;
+  };
+
+  function updateSky(t) {
+    const turn = (t / DAY_SECONDS) * Math.PI * 2 + 2.2;
+    const elev = Math.sin(turn);
+    const sx = Math.cos(turn) * 0.78;
+    const len = Math.hypot(sx, elev, 0.62);
+    skyState.dir[0] = sx / len;
+    skyState.dir[1] = elev / len;
+    skyState.dir[2] = 0.62 / len;
+
+    const day = clamp((elev + 0.12) / 0.34, 0, 1);
+    const dusk = clamp(1 - Math.abs(elev) / 0.30, 0, 1) * (1 - day * 0.45);
+    skyState.day = day;
+
+    mix3(skyState.top, NIGHT_TOP, DAY_TOP, day);
+    mix3(skyState.top, skyState.top, DUSK_TOP, dusk * 0.6);
+    mix3(skyState.low, NIGHT_LOW, DAY_LOW, day);
+    mix3(skyState.low, skyState.low, DUSK_LOW, dusk * 0.8);
+
+    const sunUp = clamp(elev * 5 + 0.15, 0, 1);
+    mix3(skyState.sunColor, [0.98, 0.97, 0.92], [1.0, 0.66, 0.38], dusk * 0.85);
+    for (let i = 0; i < 3; i++) skyState.sunColor[i] *= 0.18 + 0.82 * sunUp;
+    skyState.cloudLit = 0.22 + 0.78 * day;
+
+    const lit = 0.38 + 0.62 * day;
+    skyState.daylight[0] = lit * (0.90 + dusk * 0.18);
+    skyState.daylight[1] = lit * (0.94 + dusk * 0.03);
+    skyState.daylight[2] = lit * (1.08 - dusk * 0.20);
+  }
+
+  const fogUnderBase = [0.075, 0.275, 0.395];
+  const fogUnder = new Float32Array(3);
   const lineVerts = new Float32Array(24 * 3);
 
   function boxLines(x, y, z, out) {
@@ -1374,6 +1433,7 @@
   }
 
   function drawSky(time) {
+    updateSky(time);
     gl.useProgram(skyProg);
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
@@ -1381,10 +1441,14 @@
     gl.uniform3fv(skyU.right, camera.right);
     gl.uniform3fv(skyU.up, camera.up);
     gl.uniform3fv(skyU.fwd, camera.fwd);
-    gl.uniform3fv(skyU.sun, SUN_DIR);
+    gl.uniform3fv(skyU.sun, skyState.dir);
     gl.uniform1f(skyU.tanHalf, Math.tan(FOV / 2));
     gl.uniform1f(skyU.aspect, canvas.width / canvas.height);
     gl.uniform1f(skyU.time, time);
+    gl.uniform3fv(skyU.skyTop, skyState.top);
+    gl.uniform3fv(skyU.skyLow, skyState.low);
+    gl.uniform3fv(skyU.sunColor, skyState.sunColor);
+    gl.uniform1f(skyU.cloudLit, skyState.cloudLit);
 
     gl.bindVertexArray(skyVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -1394,8 +1458,9 @@
   }
 
   function drawWorld(time, underwater) {
+    updateSky(time);
     gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0.68, 0.82, 0.93, 1);
+    gl.clearColor(skyState.low[0], skyState.low[1], skyState.low[2], 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     updateCamera();
@@ -1412,7 +1477,9 @@
     gl.uniform1i(chunkU.tex, 0);
     gl.uniformMatrix4fv(chunkU.viewProj, false, viewProj);
     gl.uniform3fv(chunkU.camPos, eye);
-    gl.uniform3fv(chunkU.fogColor, underwater ? fogUnder : fogNormal);
+    for (let i = 0; i < 3; i++) fogUnder[i] = fogUnderBase[i] * (0.35 + 0.65 * skyState.day);
+    gl.uniform3fv(chunkU.fogColor, underwater ? fogUnder : skyState.low);
+    gl.uniform3fv(chunkU.daylight, skyState.daylight);
     gl.uniform1f(chunkU.fogNear, underwater ? 0.5 : 38);
     gl.uniform1f(chunkU.fogFar, underwater ? 26 : 108);
     gl.uniform1f(chunkU.time, time);

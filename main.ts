@@ -1,45 +1,43 @@
-// The hand-in program for this entry (Node 22, standard library only).
+// Entry point that packages the submission (Node 22, no dependencies beyond the vendored library).
 //
-// Skyblock is one static page: game/index.html, plain WebGL2 with no library and no network
-// request. This program puts the playable game and its screenshots where the grader looks and
-// writes the dossier.json summary the judge reads, using make.fun's vendored library unchanged.
+// Skyblock is a single static page — game/index.html — and everything it needs is WebGL2 that the
+// browser already has. So handing it in means three things: put the page and its folder of renders
+// where the grader looks, then write the dossier.json that the judge reads, built with make.fun's
+// own library (left untouched in vendor/) so our summary can't drift from theirs.
 //
-//   node main.ts                              # writes /output
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts   # writes out/ instead
+//   node main.ts                                         # defaults to /output
+//   MAKEFUN_OUTPUT_DIR=out node main.ts                  # or anywhere else
 //
-// The caps below are the scorer's own (gate.json). Only text_max_bytes shapes the dossier text;
-// the rest refuse an entry the scorer would refuse: at most 4 screenshots of 256 KiB each, at most
-// 993 files and 48 MiB under game/ (game/ sits beside screenshots/ and dossier.json inside
-// /output's 1000 entries), and paths under game/ no longer than 1000 bytes.
+// The numbers passed to buildDossier are the scorer's limits from gate.json, not guesses. Only
+// text_max_bytes changes the output (it decides how much source fits in the dossier's text); the
+// others exist so this script fails on an entry the scorer would reject anyway: no more than four
+// screenshots of 256 KiB each, no more than 993 entries and 48 MiB under game/ (game/ is counted
+// alongside screenshots/ and dossier.json inside /output's 1000-entry budget), and no path under
+// game/ longer than 1000 bytes.
 
-import { existsSync, mkdirSync, writeFileSync, cpSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildDossier } from './vendor/makefun-game.ts';
 
-const here = fileURLToPath(new URL('.', import.meta.url));
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+// One file per entry: copy it first so the dossier below describes exactly what ships.
+const root = fileURLToPath(new URL('.', import.meta.url));
+const destination = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+mkdirSync(destination, { recursive: true });
+cpSync(join(root, 'game'), join(destination, 'game'), { recursive: true });
 
-mkdirSync(outputDir, { recursive: true });
+// The screenshots sit beside the game; the first one by name becomes the cover image.
+const shotTarget = join(destination, 'screenshots');
+mkdirSync(shotTarget, { recursive: true });
+const shotSource = join(root, 'screenshots');
+if (existsSync(shotSource)) cpSync(shotSource, shotTarget, { recursive: true });
 
-// The game first: index.html and everything it loads.
-cpSync(join(here, 'game'), join(outputDir, 'game'), { recursive: true });
-
-// Then the screenshots, the cover being the first one by name.
-const screenshotsDir = join(outputDir, 'screenshots');
-mkdirSync(screenshotsDir, { recursive: true });
-if (existsSync(join(here, 'screenshots'))) {
-  cpSync(join(here, 'screenshots'), screenshotsDir, { recursive: true });
-}
-
-// The dossier is built from what was just copied, so it describes exactly what is handed in.
-writeFileSync(
-  join(outputDir, 'dossier.json'),
-  buildDossier(outputDir, {
-    text_max_bytes: 163840,
-    screenshots: { max: 4, max_bytes: 262144 },
-    game_max_files: 993,
-    game_max_bytes: 50331648,
-    game_path_max_bytes: 1000,
-  }),
-);
+// Read the copied tree back, never the working copy, so the dossier matches the deliverable.
+const dossier = buildDossier(destination, {
+  text_max_bytes: 163840,
+  screenshots: { max: 4, max_bytes: 262144 },
+  game_max_files: 993,
+  game_max_bytes: 50331648,
+  game_path_max_bytes: 1000,
+});
+writeFileSync(join(destination, 'dossier.json'), dossier);
